@@ -472,17 +472,6 @@ class EngineCleanerApp:
             command=self.deselect_all_playlists,
         ).pack(pady=(0, 5))
 
-        ctk.CTkButton(
-            btn_frame,
-            text="Auswahl\nscannen",
-            width=70,
-            height=50,
-            corner_radius=6,
-            fg_color="#1f6aa5",
-            hover_color="#1558a5",
-            command=self.scan_selected_tracks,
-        ).pack(pady=(0, 5))
-
     def _build_stats_section(self, parent):
         stats_frame = ctk.CTkFrame(parent, fg_color="transparent")
         stats_frame.pack(fill=tk.X, pady=(0, 15))
