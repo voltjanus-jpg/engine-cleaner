@@ -87,18 +87,75 @@ def find_dead_tracks(engine_lib, db_path, playlist_id=None):
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
+    # Track-Tabelle Spalten dynamisch finden
+    cursor.execute("SELECT * FROM Track LIMIT 1")
+    track_columns = [desc[0] for desc in cursor.description]
+
+    track_id_col = None
+    title_col = None
+    artist_col = None
+    path_col = None
+
+    for col in track_columns:
+        col_lower = col.lower()
+        if "id" in col_lower and track_id_col is None:
+            track_id_col = col
+        if "title" in col_lower and title_col is None:
+            title_col = col
+        if "artist" in col_lower and artist_col is None:
+            artist_col = col
+        if "path" in col_lower and path_col is None:
+            path_col = col
+
+    if not all([track_id_col, title_col, artist_col, path_col]):
+        conn.close()
+        return [], 0
+
     if playlist_id:
+        # Tabellenstruktur analysieren
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = [row[0] for row in cursor.fetchall()]
+
+        # PlaylistEntity-Tabelle finden
+        pe_table = None
+        for table_name in ["PlaylistEntity", "Playlistentity", "playlistentity", "playlist_entity"]:
+            if table_name in tables:
+                pe_table = table_name
+                break
+
+        if not pe_table:
+            conn.close()
+            return [], 0
+
+        # Spaltennamen in PlaylistEntity analysieren
+        cursor.execute(f"SELECT * FROM {pe_table} LIMIT 1")
+        pe_columns = [desc[0] for desc in cursor.description]
+
+        # Spaltennamen finden
+        pe_track_id_col = None
+        pe_playlist_id_col = None
+        for col in pe_columns:
+            col_lower = col.lower()
+            if "trackid" in col_lower or "track_id" in col_lower:
+                pe_track_id_col = col
+            if "playlistid" in col_lower or "playlist_id" in col_lower:
+                pe_playlist_id_col = col
+
+        if not pe_track_id_col or not pe_playlist_id_col:
+            conn.close()
+            return [], 0
+
         # Tracks aus der Playlist holen
         cursor.execute(
-            "SELECT t.id, t.title, t.artist, t.path FROM Track t "
-            "JOIN PlaylistEntity pe ON t.id = pe.trackId "
-            "WHERE pe.playlistId = ?",
+            f"SELECT t.{track_id_col}, t.{title_col}, t.{artist_col}, t.{path_col} FROM Track t "
+            f"JOIN {pe_table} pe ON t.{track_id_col} = pe.{pe_track_id_col} "
+            f"WHERE pe.{pe_playlist_id_col} = ?",
             (playlist_id,)
         )
         tracks = cursor.fetchall()
     else:
         # Alle Tracks
-        cursor.execute("SELECT id, title, artist, path FROM Track")
+        cursor.execute(f"SELECT {track_id_col}, {title_col}, {artist_col}, {path_col} FROM Track")
         tracks = cursor.fetchall()
 
     total_tracks = len(tracks)
@@ -123,9 +180,9 @@ def find_dead_tracks(engine_lib, db_path, playlist_id=None):
 
             dead_tracks.append({
                 "id": track_id_str,
-                "title": title or "",
-                "artist": artist or "",
-                "path": rel_path or "",
+                "title": str(title) if title else "",
+                "artist": str(artist) if artist else "",
+                "path": str(rel_path) if rel_path else "",
             })
 
     conn.close()
@@ -148,6 +205,37 @@ def delete_dead_tracks(db_path, track_ids):
     # IDs zu Integers konvertieren für die Datenbank
     track_ids_int = [int(tid) for tid in track_ids]
 
+    # Track-Tabelle Spalten dynamisch finden
+    cursor.execute("SELECT * FROM Track LIMIT 1")
+    track_columns = [desc[0] for desc in cursor.description]
+
+    track_id_col = "id"  # Default
+    for col in track_columns:
+        col_lower = col.lower()
+        if "id" in col_lower:
+            track_id_col = col
+            break
+
+    # PlaylistEntity-Tabelle und Spalten dynamisch finden
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tables = [row[0] for row in cursor.fetchall()]
+
+    pe_table = None
+    for table_name in ["PlaylistEntity", "Playlistentity", "playlistentity", "playlist_entity"]:
+        if table_name in tables:
+            pe_table = table_name
+            break
+
+    pe_track_id_col = "trackId"  # Default
+    if pe_table:
+        cursor.execute(f"SELECT * FROM {pe_table} LIMIT 1")
+        pe_columns = [desc[0] for desc in cursor.description]
+        for col in pe_columns:
+            col_lower = col.lower()
+            if "trackid" in col_lower or "track_id" in col_lower:
+                pe_track_id_col = col
+                break
+
     # In Batches löschen (SQLite hat ein Limit für Platzhalter)
     batch_size = 500
     total_deleted = 0
@@ -157,14 +245,15 @@ def delete_dead_tracks(db_path, track_ids):
         placeholders = ",".join("?" for _ in batch)
 
         # Zuerst aus allen Playlists entfernen, damit keine Geister-Einträge bleiben
-        cursor.execute(
-            f"DELETE FROM PlaylistEntity WHERE trackId IN ({placeholders})",
-            batch,
-        )
+        if pe_table:
+            cursor.execute(
+                f"DELETE FROM {pe_table} WHERE {pe_track_id_col} IN ({placeholders})",
+                batch,
+            )
 
         # Danach aus der Haupt-Track-Tabelle löschen
         cursor.execute(
-            f"DELETE FROM Track WHERE id IN ({placeholders})", batch
+            f"DELETE FROM Track WHERE {track_id_col} IN ({placeholders})", batch
         )
 
         total_deleted += len(batch)
