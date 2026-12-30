@@ -94,22 +94,31 @@ def delete_dead_tracks(db_path, track_ids):
 
     # IDs zu Integers konvertieren für die Datenbank
     track_ids_int = [int(tid) for tid in track_ids]
-    placeholders = ",".join("?" for _ in track_ids_int)
 
-    # Zuerst aus allen Playlists entfernen, damit keine Geister-Einträge bleiben
-    cursor.execute(
-        f"DELETE FROM PlaylistEntity WHERE trackId IN ({placeholders})",
-        track_ids_int,
-    )
+    # In Batches löschen (SQLite hat ein Limit für Platzhalter)
+    batch_size = 500
+    total_deleted = 0
 
-    # Danach aus der Haupt-Track-Tabelle löschen
-    cursor.execute(
-        f"DELETE FROM Track WHERE id IN ({placeholders})", track_ids_int
-    )
+    for i in range(0, len(track_ids_int), batch_size):
+        batch = track_ids_int[i:i + batch_size]
+        placeholders = ",".join("?" for _ in batch)
+
+        # Zuerst aus allen Playlists entfernen, damit keine Geister-Einträge bleiben
+        cursor.execute(
+            f"DELETE FROM PlaylistEntity WHERE trackId IN ({placeholders})",
+            batch,
+        )
+
+        # Danach aus der Haupt-Track-Tabelle löschen
+        cursor.execute(
+            f"DELETE FROM Track WHERE id IN ({placeholders})", batch
+        )
+
+        total_deleted += len(batch)
 
     conn.commit()
     conn.close()
-    return len(track_ids_int)
+    return total_deleted
 
 
 class EngineCleanerApp:
