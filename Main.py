@@ -56,8 +56,8 @@ def find_dead_tracks(engine_lib, db_path):
         if not rel_path:
             continue
 
-        # ID zu String konvertieren für konsistenten Lookup
-        track_id_str = str(track_id)
+        # ID sicherheitshalber zu String konvertieren
+        track_id_str = str(track_id) if track_id is not None else "unknown"
 
         # Relativen Pfad aus Engine DJ in lokalen Systempfad umwandeln
         full_path = os.path.normpath(os.path.join(engine_lib, rel_path))
@@ -520,9 +520,6 @@ class EngineCleanerApp:
             track = self.tracks_by_id.get(iid)
             if track:
                 selected_tracks.append(track)
-            else:
-                # Debug: print what's happening
-                print(f"DEBUG: iid='{iid}', tracks_by_id keys={list(self.tracks_by_id.keys())[:5]}")
 
         if not selected_tracks:
             messagebox.showerror("Fehler", "Ausgewählte Tracks konnten nicht zugeordnet werden.")
