@@ -450,7 +450,7 @@ class EngineCleanerApp:
         self.scan_btn.configure(state=tk.NORMAL)
         self.db_path = db_path
         self.dead_tracks = dead_tracks
-        self.tracks_by_id = {t["id"]: t for t in dead_tracks}
+        # tracks_by_id will be set in _populate_tree
         self._populate_tree(dead_tracks)
 
         count = len(dead_tracks)
@@ -480,8 +480,10 @@ class EngineCleanerApp:
 
     def _populate_tree(self, tracks):
         self._clear_tree()
+        self.tracks_by_id = {}  # Reset before populating
         for track in tracks:
             track_id_str = str(track["id"])
+            self.tracks_by_id[track_id_str] = track  # Direct mapping
             self.tree.insert(
                 "",
                 tk.END,
@@ -516,13 +518,20 @@ class EngineCleanerApp:
             return
 
         selected_tracks = []
+        missing_ids = []
         for iid in selected_iids:
             track = self.tracks_by_id.get(iid)
             if track:
                 selected_tracks.append(track)
+            else:
+                missing_ids.append(iid)
 
         if not selected_tracks:
-            messagebox.showerror("Fehler", "Ausgewählte Tracks konnten nicht zugeordnet werden.")
+            error_msg = "Ausgewählte Tracks konnten nicht zugeordnet werden."
+            if missing_ids:
+                error_msg += f"\n\nFehlende IDs: {missing_ids}"
+                error_msg += f"\nVerfügbare IDs: {list(self.tracks_by_id.keys())[:10]}"
+            messagebox.showerror("Fehler", error_msg)
             return
 
         # Bestätigungsdialog mit Übersicht
