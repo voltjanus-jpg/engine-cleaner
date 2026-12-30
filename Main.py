@@ -602,7 +602,7 @@ class EngineCleanerApp:
         scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         # Add selection change handler
         self.tree.bind("<<TreeviewSelect>>", self._update_selection_count)
