@@ -2,7 +2,7 @@
 
 Moderne grafische Benutzeroberfläche zum Bereinigen toter Tracks in der Engine-DJ-Datenbank.
 
-[![Build Installers](https://github.com/DEIN-USERNAME/engine-cleaner/actions/workflows/build.yml/badge.svg)](https://github.com/DEIN-USERNAME/engine-cleaner/actions/workflows/build.yml)
+[![Build Installers](https://github.com/voltjanus-jpg/engine-cleaner/actions/workflows/build.yml/badge.svg)](https://github.com/voltjanus-jpg/engine-cleaner/actions/workflows/build.yml)
 
 ## Beschreibung
 
@@ -58,7 +58,7 @@ Engine DJ Dead Track Cleaner ist ein Werkzeug für Windows und macOS, das deine 
 
 ```bash
 # Repository klonen
-git clone https://github.com/DEIN-USERNAME/engine-cleaner.git
+git clone https://github.com/voltjanus-jpg/engine-cleaner.git
 cd engine-cleaner
 
 # Abhängigkeiten installieren
