@@ -510,7 +510,7 @@ class EngineCleanerApp:
             corner_radius=6,
             fg_color="#1f6aa5",
             hover_color="#1558a5",
-            command=self.scan_selected_playlists,
+            command=self.scan_selected_tracks,
         ).pack(pady=(0, 5))
 
     def _build_stats_section(self, parent):
