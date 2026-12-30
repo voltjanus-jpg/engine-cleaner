@@ -42,13 +42,37 @@ def get_db_path(engine_lib):
     return os.path.join(engine_lib, DB_REL_PATH)
 
 
-def find_dead_tracks(engine_lib, db_path):
-    """Findet alle Tracks in der Datenbank, deren Datei nicht mehr existiert."""
+def get_playlists(db_path):
+    """Liest alle Playlists aus der Datenbank."""
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, title, artist, path FROM Track")
-    tracks = cursor.fetchall()
+    cursor.execute("SELECT id, name FROM Playlist")
+    playlists = cursor.fetchall()
+    conn.close()
+    return [{"id": pid, "name": name or f"Playlist {pid}"} for pid, name in playlists]
 
+
+def find_dead_tracks(engine_lib, db_path, playlist_id=None):
+    """Findet alle Tracks in der Datenbank, deren Datei nicht mehr existiert.
+    Wenn playlist_id angegeben ist, nur Tracks aus dieser Playlist prüfen."""
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    if playlist_id:
+        # Tracks aus der Playlist holen
+        cursor.execute(
+            "SELECT t.id, t.title, t.artist, t.path FROM Track t "
+            "JOIN PlaylistEntity pe ON t.id = pe.trackId "
+            "WHERE pe.playlistId = ?",
+            (playlist_id,)
+        )
+        tracks = cursor.fetchall()
+    else:
+        # Alle Tracks
+        cursor.execute("SELECT id, title, artist, path FROM Track")
+        tracks = cursor.fetchall()
+
+    total_tracks = len(tracks)
     dead_tracks = []
     root_dir = os.path.dirname(engine_lib)
 
@@ -76,7 +100,7 @@ def find_dead_tracks(engine_lib, db_path):
             })
 
     conn.close()
-    return dead_tracks
+    return dead_tracks, total_tracks
 
 
 def delete_dead_tracks(db_path, track_ids):
@@ -134,6 +158,9 @@ class EngineCleanerApp:
         self.tracks_by_id = {}
         self.scan_queue = queue.Queue()
         self.scanning = False
+        self.playlists = []
+        self.selected_playlist = tk.StringVar(value="Alle Playlists")
+        self.total_tracks_count = 0
 
         self._configure_treeview_style()
         self._build_ui()
@@ -249,11 +276,11 @@ class EngineCleanerApp:
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor=tk.W, padx=15, pady=(12, 5))
 
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill=tk.X, padx=15, pady=(0, 15))
+        row1 = ctk.CTkFrame(card, fg_color="transparent")
+        row1.pack(fill=tk.X, padx=15, pady=(0, 8))
 
         self.path_entry = ctk.CTkEntry(
-            row,
+            row1,
             textvariable=self.base_dir,
             placeholder_text="z. B. C:\\Users\\Name\\Music",
             height=36,
@@ -261,7 +288,7 @@ class EngineCleanerApp:
         self.path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
 
         ctk.CTkButton(
-            row,
+            row1,
             text="Durchsuchen",
             width=120,
             height=36,
@@ -269,17 +296,36 @@ class EngineCleanerApp:
             command=self.browse_folder,
         ).pack(side=tk.LEFT)
 
+        # Playlist-Auswahl
+        ctk.CTkLabel(
+            card,
+            text="Playlist (optional)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(anchor=tk.W, padx=15, pady=(5, 5))
+
+        row2 = ctk.CTkFrame(card, fg_color="transparent")
+        row2.pack(fill=tk.X, padx=15, pady=(0, 15))
+
+        self.playlist_combo = ctk.CTkOptionMenu(
+            row2,
+            values=["Alle Playlists"],
+            variable=self.selected_playlist,
+            command=self.on_playlist_change,
+            height=36,
+        )
+        self.playlist_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
     def _build_stats_section(self, parent):
         stats_frame = ctk.CTkFrame(parent, fg_color="transparent")
         stats_frame.pack(fill=tk.X, pady=(0, 15))
 
-        # Karte 1: Gefundene tote Tracks
+        # Karte 1: Gefundene tote Tracks / Gesamt
         card1 = ctk.CTkFrame(stats_frame, corner_radius=12)
         card1.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
 
         ctk.CTkLabel(
             card1,
-            text="Gefundene tote Tracks",
+            text="Tote Tracks",
             font=ctk.CTkFont(size=12),
             text_color="gray",
         ).pack(anchor=tk.W, padx=15, pady=(10, 0))
@@ -289,7 +335,15 @@ class EngineCleanerApp:
             text="0",
             font=ctk.CTkFont(size=32, weight="bold"),
         )
-        self.found_count_label.pack(anchor=tk.W, padx=15, pady=(0, 10))
+        self.found_count_label.pack(anchor=tk.W, padx=15, pady=(0, 5))
+
+        self.total_ratio_label = ctk.CTkLabel(
+            card1,
+            text="von 0 gesamt",
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+        )
+        self.total_ratio_label.pack(anchor=tk.W, padx=15, pady=(0, 10))
 
         # Karte 2: Ausgewählte Tracks
         card2 = ctk.CTkFrame(stats_frame, corner_radius=12)
@@ -397,6 +451,31 @@ class EngineCleanerApp:
         folder = filedialog.askdirectory(initialdir=self.base_dir.get())
         if folder:
             self.base_dir.set(folder)
+            self.load_playlists()
+
+    def load_playlists(self):
+        """Lädt Playlists aus der Datenbank."""
+        base_dir = self.base_dir.get().strip()
+        if not base_dir or not os.path.isdir(base_dir):
+            return
+
+        engine_lib = find_engine_library(base_dir)
+        if engine_lib is None:
+            return
+
+        db_path = get_db_path(engine_lib)
+        try:
+            self.playlists = get_playlists(db_path)
+            playlist_names = ["Alle Playlists"] + [p["name"] for p in self.playlists]
+            self.playlist_combo.configure(values=playlist_names)
+            self.selected_playlist.set("Alle Playlists")
+        except Exception as exc:
+            print(f"Fehler beim Laden der Playlists: {exc}")
+
+    def on_playlist_change(self, value):
+        """Wird aufgerufen, wenn die Playlist-Auswahl geändert wird."""
+        # Optional: Auto-scan bei Playlist-Wechsel
+        pass
 
     def start_scan(self):
         if self.scanning:
@@ -421,31 +500,42 @@ class EngineCleanerApp:
             return
 
         db_path = get_db_path(engine_lib)
+
+        # Playlist-ID ermitteln
+        playlist_id = None
+        selected = self.selected_playlist.get()
+        if selected != "Alle Playlists":
+            for playlist in self.playlists:
+                if playlist["name"] == selected:
+                    playlist_id = playlist["id"]
+                    break
+
         self.scanning = True
         self.scan_btn.configure(state=tk.DISABLED)
         self.delete_btn.configure(state=tk.DISABLED)
         self.status_var.set("Scanne Datenbank...")
         self._clear_tree()
         self.found_count_label.configure(text="...")
+        self.total_ratio_label.configure(text="von 0 gesamt")
         self.selected_count_label.configure(text="0")
 
-        thread = threading.Thread(target=self._scan_worker, args=(engine_lib, db_path), daemon=True)
+        thread = threading.Thread(target=self._scan_worker, args=(engine_lib, db_path, playlist_id), daemon=True)
         thread.start()
         self.root.after(100, self._poll_queue)
 
-    def _scan_worker(self, engine_lib, db_path):
+    def _scan_worker(self, engine_lib, db_path, playlist_id):
         try:
-            dead_tracks = find_dead_tracks(engine_lib, db_path)
-            self.scan_queue.put(("done", dead_tracks, db_path))
+            dead_tracks, total_tracks = find_dead_tracks(engine_lib, db_path, playlist_id)
+            self.scan_queue.put(("done", dead_tracks, db_path, total_tracks))
         except Exception as exc:
-            self.scan_queue.put(("error", str(exc), None))
+            self.scan_queue.put(("error", str(exc), None, 0))
 
     def _poll_queue(self):
         try:
             while True:
-                msg_type, data, db_path = self.scan_queue.get_nowait()
+                msg_type, data, db_path, total_tracks = self.scan_queue.get_nowait()
                 if msg_type == "done":
-                    self._on_scan_done(data, db_path)
+                    self._on_scan_done(data, db_path, total_tracks)
                 elif msg_type == "error":
                     self._on_scan_error(data)
         except queue.Empty:
@@ -454,27 +544,31 @@ class EngineCleanerApp:
         if self.scanning:
             self.root.after(100, self._poll_queue)
 
-    def _on_scan_done(self, dead_tracks, db_path):
+    def _on_scan_done(self, dead_tracks, db_path, total_tracks):
         self.scanning = False
         self.scan_btn.configure(state=tk.NORMAL)
         self.db_path = db_path
         self.dead_tracks = dead_tracks
+        self.total_tracks_count = total_tracks
         # tracks_by_id will be set in _populate_tree
         self._populate_tree(dead_tracks)
 
         count = len(dead_tracks)
         self.found_count_label.configure(text=str(count))
+        self.total_ratio_label.configure(text=f"von {total_tracks} gesamt")
         if count == 0:
             self.status_var.set("Keine toten Tracks gefunden.")
             self.delete_btn.configure(state=tk.DISABLED)
         else:
-            self.status_var.set(f"{count} tote Tracks gefunden. Bitte Auswahl treffen und löschen bestätigen.")
+            percentage = (count / total_tracks * 100) if total_tracks > 0 else 0
+            self.status_var.set(f"{count} tote Tracks gefunden ({percentage:.1f}%). Bitte Auswahl treffen und löschen bestätigen.")
             self.delete_btn.configure(state=tk.NORMAL)
 
     def _on_scan_error(self, error_msg):
         self.scanning = False
         self.scan_btn.configure(state=tk.NORMAL)
         self.found_count_label.configure(text="0")
+        self.total_ratio_label.configure(text="von 0 gesamt")
         self.selected_count_label.configure(text="0")
         self.status_var.set(f"Fehler beim Scannen: {error_msg}")
         messagebox.showerror("Fehler", f"Fehler beim Scannen der Datenbank:\n{error_msg}")
@@ -486,6 +580,7 @@ class EngineCleanerApp:
         self.dead_tracks = []
         self.selected_count_label.configure(text="0")
         self.found_count_label.configure(text="0")
+        self.total_ratio_label.configure(text="von 0 gesamt")
 
     def _populate_tree(self, tracks):
         self._clear_tree()
