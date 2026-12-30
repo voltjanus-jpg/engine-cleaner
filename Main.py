@@ -380,7 +380,7 @@ class EngineCleanerApp:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
 
-        self.tree.bind("<<TreeviewSelect>>", self._update_selection_count)
+        # Don't auto-update on selection change for better performance with large datasets
 
     def _build_status_bar(self, parent):
         self.status_var = tk.StringVar(value="Bitte Ordner wählen und Scannen starten.")
@@ -490,15 +490,28 @@ class EngineCleanerApp:
     def _populate_tree(self, tracks):
         self._clear_tree()
         self.tracks_by_id = {}  # Reset before populating
+
+        # Bulk insert for better performance
         for track in tracks:
             track_id_str = str(track["id"])
             self.tracks_by_id[track_id_str] = track  # Direct mapping
-            self.tree.insert(
-                "",
-                tk.END,
-                iid=track_id_str,
-                values=(track_id_str, track["artist"], track["title"], track["path"]),
-            )
+
+        # Insert all at once if possible, or in batches
+        batch_size = 100
+        for i in range(0, len(tracks), batch_size):
+            batch = tracks[i:i + batch_size]
+            for track in batch:
+                track_id_str = str(track["id"])
+                self.tree.insert(
+                    "",
+                    tk.END,
+                    iid=track_id_str,
+                    values=(track_id_str, track["artist"], track["title"], track["path"]),
+                )
+            # Update UI occasionally to keep it responsive
+            if i % 500 == 0:
+                self.root.update_idletasks()
+
         self._update_selection_count()
 
     def _update_selection_count(self, event=None):
@@ -511,13 +524,12 @@ class EngineCleanerApp:
             self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
 
     def select_all(self):
-        for item in self.tree.get_children():
-            self.tree.selection_add(item)
+        items = self.tree.get_children()
+        self.tree.selection_set(items)  # Bulk selection
         self._update_selection_count()
 
     def select_none(self):
-        for item in self.tree.get_children():
-            self.tree.selection_remove(item)
+        self.tree.selection_remove(self.tree.selection())  # Bulk deselect
         self._update_selection_count()
 
     def delete_selected(self):
