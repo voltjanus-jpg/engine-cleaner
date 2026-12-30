@@ -46,7 +46,7 @@ def get_playlists(db_path):
     """Liest alle Playlists aus der Datenbank."""
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, name FROM Playlist")
+    cursor.execute("SELECT id, name FROM Playlist ORDER BY name")
     playlists = cursor.fetchall()
     conn.close()
     return [{"id": pid, "name": name or f"Playlist {pid}"} for pid, name in playlists]
@@ -165,7 +165,9 @@ class EngineCleanerApp:
         self._configure_treeview_style()
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.root.bind("<F1>", lambda e: self.open_help())
+
+        # Theme-Updates bei Änderung
+        self.root.bind("<<ThemeChanged>>", self._update_theme)
 
     def _configure_treeview_style(self):
         """Passt das ttk.Treeview-Design an das customtkinter-Theme an."""
@@ -212,6 +214,10 @@ class EngineCleanerApp:
         )
         style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
 
+    def _update_theme(self, event=None):
+        """Aktualisiert das Treeview-Design wenn sich das Theme ändert."""
+        self._configure_treeview_style()
+
     def _build_ui(self):
         # --- Hauptcontainer ---
         main_frame = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -257,13 +263,13 @@ class EngineCleanerApp:
 
         ctk.CTkButton(
             header,
-            text="Hilfe",
-            width=90,
+            text="Einstellungen",
+            width=110,
             height=32,
             corner_radius=8,
             fg_color=("gray75", "gray30"),
             hover_color=("gray65", "gray40"),
-            command=self.open_help,
+            command=self.open_settings,
         ).pack(side=tk.RIGHT)
 
     def _build_folder_section(self, parent):
@@ -451,31 +457,12 @@ class EngineCleanerApp:
         folder = filedialog.askdirectory(initialdir=self.base_dir.get())
         if folder:
             self.base_dir.set(folder)
-            self.load_playlists()
-
-    def load_playlists(self):
-        """Lädt Playlists aus der Datenbank."""
-        base_dir = self.base_dir.get().strip()
-        if not base_dir or not os.path.isdir(base_dir):
-            return
-
-        engine_lib = find_engine_library(base_dir)
-        if engine_lib is None:
-            return
-
-        db_path = get_db_path(engine_lib)
-        try:
-            self.playlists = get_playlists(db_path)
-            playlist_names = ["Alle Playlists"] + [p["name"] for p in self.playlists]
-            self.playlist_combo.configure(values=playlist_names)
-            self.selected_playlist.set("Alle Playlists")
-        except Exception as exc:
-            print(f"Fehler beim Laden der Playlists: {exc}")
 
     def on_playlist_change(self, value):
         """Wird aufgerufen, wenn die Playlist-Auswahl geändert wird."""
-        # Optional: Auto-scan bei Playlist-Wechsel
-        pass
+        # Auto-scan wenn Playlist gewechselt wird
+        if self.db_path and not self.scanning:
+            self.start_scan()
 
     def start_scan(self):
         if self.scanning:
@@ -500,6 +487,23 @@ class EngineCleanerApp:
             return
 
         db_path = get_db_path(engine_lib)
+
+        # Playlists laden
+        try:
+            self.playlists = get_playlists(db_path)
+            playlist_names = ["Alle Playlists"] + [p["name"] for p in self.playlists]
+            self.playlist_combo.configure(values=playlist_names)
+            # Preserve current selection if still valid
+            current = self.selected_playlist.get()
+            if current in playlist_names:
+                self.selected_playlist.set(current)
+            else:
+                self.selected_playlist.set("Alle Playlists")
+        except Exception as exc:
+            print(f"Fehler beim Laden der Playlists: {exc}")
+            self.playlists = []
+            self.playlist_combo.configure(values=["Alle Playlists"])
+            self.selected_playlist.set("Alle Playlists")
 
         # Playlist-ID ermitteln
         playlist_id = None
@@ -678,6 +682,105 @@ class EngineCleanerApp:
         except Exception as exc:
             messagebox.showerror("Fehler", f"Fehler beim Löschen:\n{exc}")
 
+    def open_settings(self):
+        settings_window = ctk.CTkToplevel(self.root)
+        settings_window.title("Einstellungen")
+        settings_window.geometry("450x350")
+        settings_window.minsize(400, 300)
+        settings_window.transient(self.root)
+        settings_window.grab_set()
+
+        # Header
+        header = ctk.CTkFrame(settings_window, fg_color="transparent")
+        header.pack(fill=tk.X, padx=20, pady=(20, 15))
+
+        ctk.CTkLabel(
+            header,
+            text="Einstellungen",
+            font=ctk.CTkFont(size=22, weight="bold"),
+        ).pack(anchor=tk.W)
+
+        ctk.CTkLabel(
+            header,
+            text=f"Engine DJ Dead Track Cleaner v{APP_VERSION}",
+            font=ctk.CTkFont(size=12),
+            text_color="gray",
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        # Scrollbarer Inhalt
+        content = ctk.CTkScrollableFrame(settings_window, fg_color="transparent")
+        content.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 20))
+
+        # Theme-Auswahl
+        theme_frame = ctk.CTkFrame(content, fg_color="transparent")
+        theme_frame.pack(fill=tk.X, pady=(0, 15))
+
+        ctk.CTkLabel(
+            theme_frame,
+            text="Design-Modus",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor=tk.W, pady=(0, 10))
+
+        current_mode = ctk.get_appearance_mode()
+
+        # Option für Dark Mode
+        dark_frame = ctk.CTkFrame(theme_frame, fg_color="transparent")
+        dark_frame.pack(fill=tk.X, pady=(0, 5))
+
+        self.dark_mode_var = tk.BooleanVar(value=(current_mode == "Dark"))
+
+        ctk.CTkCheckBox(
+            dark_frame,
+            text="Dark Mode (dunkles Design)",
+            variable=self.dark_mode_var,
+            command=self.toggle_theme,
+            checkbox_width=25,
+            checkbox_height=25,
+        ).pack(anchor=tk.W)
+
+        ctk.CTkLabel(
+            theme_frame,
+            text="Dark Mode aktiviert ein dunkles Farbschema.\nLight Mode aktiviert ein helles Farbschema.",
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+        ).pack(anchor=tk.W, pady=(5, 15))
+
+        # Trennlinie
+        ctk.CTkFrame(content, height=2, fg_color="gray20").pack(fill=tk.X, pady=(0, 15))
+
+        # Hilfe-Button
+        help_frame = ctk.CTkFrame(content, fg_color="transparent")
+        help_frame.pack(fill=tk.X, pady=(0, 10))
+
+        ctk.CTkButton(
+            help_frame,
+            text="Hilfe & Anleitung",
+            height=40,
+            corner_radius=8,
+            command=self.open_help,
+        ).pack(fill=tk.X)
+
+        # Schließen-Button
+        close_frame = ctk.CTkFrame(content, fg_color="transparent")
+        close_frame.pack(fill=tk.X, pady=(10, 0))
+
+        ctk.CTkButton(
+            close_frame,
+            text="Schließen",
+            height=40,
+            corner_radius=8,
+            fg_color=("gray75", "gray30"),
+            hover_color=("gray65", "gray40"),
+            command=settings_window.destroy,
+        ).pack(fill=tk.X)
+
+    def toggle_theme(self):
+        """Wechselt zwischen Dark und Light Mode."""
+        if self.dark_mode_var.get():
+            ctk.set_appearance_mode("Dark")
+        else:
+            ctk.set_appearance_mode("Light")
+
     def open_help(self):
         help_window = ctk.CTkToplevel(self.root)
         help_window.title("Hilfe & Anleitung")
@@ -721,16 +824,25 @@ class EngineCleanerApp:
    nicht mehr existiert (z. B. weil die Datei verschoben
    oder gelöscht wurde).
 
-3. Auswahl treffen
+3. Playlist-Auswahl (optional)
+   Wähle eine bestimmte Playlist aus dem Dropdown,
+   um nur deren Tracks zu prüfen. Wähle "Alle Playlists"
+   für die vollständige Datenbank.
+
+4. Auswahl treffen
    In der Tabelle siehst du alle gefundenen toten Tracks.
    Klicke auf die gewünschten Zeilen, um sie auszuwählen.
    Mit "Alle auswählen" oder "Keine auswählen" kannst du
    die Auswahl schnell anpassen.
 
-4. Löschen
+5. Löschen
    Klicke auf "Ausgewählte löschen". Ein Bestätigungsdialog
    zeigt dir, welche Tracks gelöscht werden. Erst nach deiner
    Bestätigung werden die Einträge aus der Datenbank entfernt.
+
+6. Einstellungen
+   Klicke auf "Einstellungen" um zwischen Dark und Light Mode
+   zu wechseln. Die Auswahl wird gespeichert.
 
 
 HÄUFIGE FRAGEN
@@ -749,7 +861,7 @@ Was, wenn ich die Engine Library nicht finde?
    direkt den Ordner "Engine Library" aus.
 
 Tastenkürzel
-   F1 öffnet diese Hilfe.
+   Keine
 
 
 FEHLERBEHEBUNG
@@ -768,6 +880,10 @@ Tracks werden nicht gefunden
    Engine DJ speichert Dateipfade relativ. Wenn deine
    Musik auf einem anderen Laufwerk liegt, wähle dieses
    Laufwerk als Ordner aus.
+
+Playlists werden nicht angezeigt
+   Die Playlist-Datenbanktabelle kann leer sein oder die
+   Datenbank ist beschädigt.
 
 
 Über dieses Programm
