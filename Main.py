@@ -81,9 +81,9 @@ def get_playlists(db_path):
     return [{"id": pid, "name": name or f"Playlist {pid}"} for pid, name in playlists]
 
 
-def find_dead_tracks(engine_lib, db_path, playlist_id=None):
+def find_dead_tracks(engine_lib, db_path, playlist_ids=None):
     """Findet alle Tracks in der Datenbank, deren Datei nicht mehr existiert.
-    Wenn playlist_id angegeben ist, nur Tracks aus dieser Playlist prüfen."""
+    Wenn playlist_ids angegeben ist, nur Tracks aus diesen Playlists prüfen."""
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
@@ -111,7 +111,7 @@ def find_dead_tracks(engine_lib, db_path, playlist_id=None):
         conn.close()
         return [], 0
 
-    if playlist_id:
+    if playlist_ids:
         # Tabellenstruktur analysieren
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
         tables = [row[0] for row in cursor.fetchall()]
@@ -138,19 +138,20 @@ def find_dead_tracks(engine_lib, db_path, playlist_id=None):
             col_lower = col.lower()
             if "trackid" in col_lower or "track_id" in col_lower:
                 pe_track_id_col = col
-            if "playlistid" in col_lower or "playlist_id" in col_lower:
+            if "playlistid" in col_lower or "playlist_id" in col_lower or "plid" in col_lower or "listid" in col_lower or "list_id" in col_lower:
                 pe_playlist_id_col = col
 
         if not pe_track_id_col or not pe_playlist_id_col:
             conn.close()
             return [], 0
 
-        # Tracks aus der Playlist holen
+        # Tracks aus den Playlists holen (mit IN für mehrere IDs)
+        placeholders = ",".join("?" for _ in playlist_ids)
         cursor.execute(
-            f"SELECT t.{track_id_col}, t.{title_col}, t.{artist_col}, t.{path_col} FROM Track t "
+            f"SELECT DISTINCT t.{track_id_col}, t.{title_col}, t.{artist_col}, t.{path_col} FROM Track t "
             f"JOIN {pe_table} pe ON t.{track_id_col} = pe.{pe_track_id_col} "
-            f"WHERE pe.{pe_playlist_id_col} = ?",
-            (playlist_id,)
+            f"WHERE pe.{pe_playlist_id_col} IN ({placeholders})",
+            playlist_ids
         )
         tracks = cursor.fetchall()
     else:
@@ -235,6 +236,14 @@ def delete_dead_tracks(db_path, track_ids):
             if "trackid" in col_lower or "track_id" in col_lower:
                 pe_track_id_col = col
                 break
+    if pe_table:
+        cursor.execute(f"SELECT * FROM {pe_table} LIMIT 1")
+        pe_columns = [desc[0] for desc in cursor.description]
+        for col in pe_columns:
+            col_lower = col.lower()
+            if "trackid" in col_lower or "track_id" in col_lower:
+                pe_track_id_col = col
+                break
 
     # In Batches löschen (SQLite hat ein Limit für Platzhalter)
     batch_size = 500
@@ -278,6 +287,8 @@ class EngineCleanerApp:
         self.scanning = False
         self.playlists = []
         self.selected_playlist = tk.StringVar(value="Alle Playlists")
+        self.selected_playlists = set()  # Set of selected playlist IDs
+        self.selected_track_ids = set()  # Set of selected track IDs (persistent across playlist changes)
         self.total_tracks_count = 0
 
         self._configure_treeview_style()
@@ -420,24 +431,44 @@ class EngineCleanerApp:
             command=self.browse_folder,
         ).pack(side=tk.LEFT)
 
-        # Playlist-Auswahl
+        # Playlist-Auswahl mit Kontrollkästchen
         ctk.CTkLabel(
             card,
-            text="Playlist (optional)",
+            text="Playlists (optional)",
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor=tk.W, padx=15, pady=(5, 5))
 
         row2 = ctk.CTkFrame(card, fg_color="transparent")
         row2.pack(fill=tk.X, padx=15, pady=(0, 15))
 
-        self.playlist_combo = ctk.CTkOptionMenu(
-            row2,
-            values=["Alle Playlists"],
-            variable=self.selected_playlist,
-            command=self.on_playlist_change,
-            height=36,
-        )
-        self.playlist_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # Container für Playlist-Kontrollkästchen
+        self.playlist_container = ctk.CTkScrollableFrame(row2, height=100, fg_color="transparent")
+        self.playlist_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+
+        # Playlist-Kontrollkästchen werden dynamisch hinzugefügt
+        self.playlist_checkboxes = {}  # Maps playlist ID to checkbox widget
+
+        # Buttons für Playlist-Auswahl
+        btn_frame = ctk.CTkFrame(row2, fg_color="transparent")
+        btn_frame.pack(side=tk.LEFT)
+
+        ctk.CTkButton(
+            btn_frame,
+            text="Alle",
+            width=70,
+            height=30,
+            corner_radius=6,
+            command=self.select_all_playlists,
+        ).pack(pady=(0, 5))
+
+        ctk.CTkButton(
+            btn_frame,
+            text="Keine",
+            width=70,
+            height=30,
+            corner_radius=6,
+            command=self.deselect_all_playlists,
+        ).pack(pady=(0, 5))
 
     def _build_stats_section(self, parent):
         stats_frame = ctk.CTkFrame(parent, fg_color="transparent")
@@ -558,7 +589,8 @@ class EngineCleanerApp:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
 
-        # Don't auto-update on selection change for better performance with large datasets
+        # Add selection change handler
+        self.tree.bind("<<TreeviewSelect>>", self._update_selection_count)
 
     def _build_status_bar(self, parent):
         self.status_var = tk.StringVar(value="Bitte Ordner wählen und Scannen starten.")
@@ -576,11 +608,26 @@ class EngineCleanerApp:
         if folder:
             self.base_dir.set(folder)
 
-    def on_playlist_change(self, value):
-        """Wird aufgerufen, wenn die Playlist-Auswahl geändert wird."""
-        # Auto-scan wenn Playlist gewechselt wird
-        if self.db_path and not self.scanning:
-            self.start_scan()
+    def select_all_playlists(self):
+        """Alle Playlists auswählen."""
+        for pid, checkbox in self.playlist_checkboxes.items():
+            checkbox.select()
+            self.selected_playlists.add(pid)
+
+    def deselect_all_playlists(self):
+        """Keine Playlists auswählen."""
+        for pid, checkbox in self.playlist_checkboxes.items():
+            checkbox.deselect()
+            self.selected_playlists.clear()
+
+    def toggle_playlist_selection(self, playlist_id):
+        """Wird aufgerufen, wenn eine Playlist Checkbox geändert wird."""
+        checkbox = self.playlist_checkboxes.get(playlist_id)
+        if checkbox:
+            if checkbox.get():
+                self.selected_playlists.add(playlist_id)
+            else:
+                self.selected_playlists.discard(playlist_id)
 
     def start_scan(self):
         if self.scanning:
@@ -609,28 +656,34 @@ class EngineCleanerApp:
         # Playlists laden
         try:
             self.playlists = get_playlists(db_path)
-            playlist_names = ["Alle Playlists"] + [p["name"] for p in self.playlists]
-            self.playlist_combo.configure(values=playlist_names)
-            # Preserve current selection if still valid
-            current = self.selected_playlist.get()
-            if current in playlist_names:
-                self.selected_playlist.set(current)
-            else:
-                self.selected_playlist.set("Alle Playlists")
+            # Checkboxen bauen
+            for widget in self.playlist_container.winfo_children():
+                widget.destroy()
+            self.playlist_checkboxes.clear()
+
+            for playlist in self.playlists:
+                pid = playlist["id"]
+                name = playlist["name"]
+                checkbox = ctk.CTkCheckBox(
+                    self.playlist_container,
+                    text=name,
+                    command=lambda p=pid: self.toggle_playlist_selection(p),
+                    onvalue=True,
+                    offvalue=False,
+                )
+                checkbox.pack(anchor=tk.W, pady=2)
+                self.playlist_checkboxes[pid] = checkbox
+
+                # Selection wiederherstellen
+                if pid in self.selected_playlists:
+                    checkbox.select()
         except Exception as exc:
             print(f"Fehler beim Laden der Playlists: {exc}")
             self.playlists = []
-            self.playlist_combo.configure(values=["Alle Playlists"])
-            self.selected_playlist.set("Alle Playlists")
+            self.selected_playlists.clear()
 
-        # Playlist-ID ermitteln
-        playlist_id = None
-        selected = self.selected_playlist.get()
-        if selected != "Alle Playlists":
-            for playlist in self.playlists:
-                if playlist["name"] == selected:
-                    playlist_id = playlist["id"]
-                    break
+        # Playlist-IDs ermitteln
+        playlist_ids = list(self.selected_playlists) if self.selected_playlists else None
 
         self.scanning = True
         self.scan_btn.configure(state=tk.DISABLED)
@@ -641,13 +694,13 @@ class EngineCleanerApp:
         self.total_ratio_label.configure(text="von 0 gesamt")
         self.selected_count_label.configure(text="0")
 
-        thread = threading.Thread(target=self._scan_worker, args=(engine_lib, db_path, playlist_id), daemon=True)
+        thread = threading.Thread(target=self._scan_worker, args=(engine_lib, db_path, playlist_ids), daemon=True)
         thread.start()
         self.root.after(100, self._poll_queue)
 
-    def _scan_worker(self, engine_lib, db_path, playlist_id):
+    def _scan_worker(self, engine_lib, db_path, playlist_ids):
         try:
-            dead_tracks, total_tracks = find_dead_tracks(engine_lib, db_path, playlist_id)
+            dead_tracks, total_tracks = find_dead_tracks(engine_lib, db_path, playlist_ids)
             self.scan_queue.put(("done", dead_tracks, db_path, total_tracks))
         except Exception as exc:
             self.scan_queue.put(("error", str(exc), None, 0))
@@ -729,10 +782,17 @@ class EngineCleanerApp:
             if i % 500 == 0:
                 self.root.update_idletasks()
 
+        # Restore selected tracks
+        for track_id in self.selected_track_ids:
+            if track_id in self.tracks_by_id:
+                self.tree.selection_add(track_id)
+
         self._update_selection_count()
 
     def _update_selection_count(self, event=None):
         selected = self.tree.selection()
+        # Update persistent selection set
+        self.selected_track_ids = set(selected)
         self.selected_count_label.configure(text=str(len(selected)))
         total = len(self.dead_tracks)
         if total == 0:
@@ -794,6 +854,9 @@ class EngineCleanerApp:
         track_ids = [t["id"] for t in selected_tracks]
         try:
             deleted = delete_dead_tracks(self.db_path, track_ids)
+            # Remove deleted IDs from selected set
+            for tid in track_ids:
+                self.selected_track_ids.discard(str(tid))
             messagebox.showinfo("Erfolg", f"{deleted} Tracks wurden erfolgreich gelöscht.\nEin Backup wurde erstellt.")
             # Nach dem Löschen neu scannen, um die Ansicht zu aktualisieren
             self.start_scan()
