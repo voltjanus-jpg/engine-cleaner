@@ -32,12 +32,7 @@ ln -s /Applications "$STAGING_DIR/Applications"
 
 # Create DMG
 echo "Erstelle DMG-Installer..."
-hdiutil create \
-    -volname "Engine DJ Dead Track Cleaner" \
-    -srcfolder "$STAGING_DIR" \
-    -ov \
-    -format UDZO \
-    "$DMG_NAME"
+hdiutil create     -volname "Engine DJ Dead Track Cleaner"     -srcfolder "$STAGING_DIR"     -ov     -format UDZO     "$DMG_NAME"
 
 # Cleanup
 rm -rf "$STAGING_DIR"
