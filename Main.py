@@ -1,0 +1,677 @@
+import os
+import shutil
+import sqlite3
+import threading
+import queue
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from datetime import datetime
+
+import customtkinter as ctk
+
+# --- KONFIGURATION ---
+DEFAULT_BASE_DIR = os.path.join(os.path.expanduser("~"), "Music")
+ENGINE_LIBRARY_DIR = "Engine Library"
+DB_REL_PATH = os.path.join("Database2", "m.db")
+APP_VERSION = "1.0.0"
+
+# Modernes Erscheinungsbild
+ctk.set_appearance_mode("System")
+ctk.set_default_color_theme("blue")
+
+
+def find_engine_library(base_dir):
+    """Sucht die Engine Library im angegebenen Ordner oder erkennt sie, wenn der Ordner selbst die Engine Library ist."""
+    base_dir = os.path.normpath(base_dir)
+
+    # Fall 1: Der ausgewählte Ordner ist bereits die Engine Library
+    if os.path.basename(base_dir) == ENGINE_LIBRARY_DIR:
+        if os.path.isfile(os.path.join(base_dir, DB_REL_PATH)):
+            return base_dir
+
+    # Fall 2: Der ausgewählte Ordner enthält eine Engine Library
+    engine_lib = os.path.join(base_dir, ENGINE_LIBRARY_DIR)
+    if os.path.isdir(engine_lib) and os.path.isfile(os.path.join(engine_lib, DB_REL_PATH)):
+        return engine_lib
+
+    return None
+
+
+def get_db_path(engine_lib):
+    """Gibt den Pfad zur Engine-DJ-Datenbank zurück."""
+    return os.path.join(engine_lib, DB_REL_PATH)
+
+
+def find_dead_tracks(engine_lib, db_path):
+    """Findet alle Tracks in der Datenbank, deren Datei nicht mehr existiert."""
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, title, artist, path FROM Track")
+    tracks = cursor.fetchall()
+
+    dead_tracks = []
+    root_dir = os.path.dirname(engine_lib)
+
+    for track_id, title, artist, rel_path in tracks:
+        if not rel_path:
+            continue
+
+        # ID zu String konvertieren für konsistenten Lookup
+        track_id_str = str(track_id)
+
+        # Relativen Pfad aus Engine DJ in lokalen Systempfad umwandeln
+        full_path = os.path.normpath(os.path.join(engine_lib, rel_path))
+
+        # Falls der Pfad relativ zum übergeordneten Ordner gespeichert ist:
+        if not os.path.exists(full_path):
+            alt_path = os.path.normpath(os.path.join(root_dir, rel_path))
+            if os.path.exists(alt_path):
+                continue
+
+            dead_tracks.append({
+                "id": track_id_str,
+                "title": title or "",
+                "artist": artist or "",
+                "path": rel_path or "",
+            })
+
+    conn.close()
+    return dead_tracks
+
+
+def delete_dead_tracks(db_path, track_ids):
+    """Erstellt ein Backup und löscht die angegebenen Tracks aus Playlists und Track-Tabelle."""
+    if not track_ids:
+        return 0
+
+    backup_path = (
+        f"{db_path}.backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    )
+    shutil.copy2(db_path, backup_path)
+
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    # IDs zu Integers konvertieren für die Datenbank
+    track_ids_int = [int(tid) for tid in track_ids]
+    placeholders = ",".join("?" for _ in track_ids_int)
+
+    # Zuerst aus allen Playlists entfernen, damit keine Geister-Einträge bleiben
+    cursor.execute(
+        f"DELETE FROM PlaylistEntity WHERE trackId IN ({placeholders})",
+        track_ids_int,
+    )
+
+    # Danach aus der Haupt-Track-Tabelle löschen
+    cursor.execute(
+        f"DELETE FROM Track WHERE id IN ({placeholders})", track_ids_int
+    )
+
+    conn.commit()
+    conn.close()
+    return len(track_ids_int)
+
+
+class EngineCleanerApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title(f"Engine DJ Dead Track Cleaner v{APP_VERSION}")
+        self.root.geometry("1100x750")
+        self.root.minsize(850, 600)
+
+        self.base_dir = tk.StringVar(value=DEFAULT_BASE_DIR)
+        self.db_path = None
+        self.dead_tracks = []
+        self.tracks_by_id = {}
+        self.scan_queue = queue.Queue()
+        self.scanning = False
+
+        self._configure_treeview_style()
+        self._build_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.bind("<F1>", lambda e: self.open_help())
+
+    def _configure_treeview_style(self):
+        """Passt das ttk.Treeview-Design an das customtkinter-Theme an."""
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        # Farben je nach Erscheinungsbild
+        if ctk.get_appearance_mode() == "Dark":
+            bg = "#2b2b2b"
+            fg = "#ffffff"
+            heading_bg = "#3b3b3b"
+            heading_fg = "#ffffff"
+            select_bg = "#1f6aa5"
+            select_fg = "#ffffff"
+            field_bg = "#2b2b2b"
+        else:
+            bg = "#ffffff"
+            fg = "#000000"
+            heading_bg = "#f0f0f0"
+            heading_fg = "#000000"
+            select_bg = "#1f6aa5"
+            select_fg = "#ffffff"
+            field_bg = "#ffffff"
+
+        style.configure(
+            "Treeview",
+            background=bg,
+            foreground=fg,
+            fieldbackground=field_bg,
+            borderwidth=0,
+            rowheight=28,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=heading_bg,
+            foreground=heading_fg,
+            borderwidth=0,
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", select_bg)],
+            foreground=[("selected", select_fg)],
+        )
+        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+
+    def _build_ui(self):
+        # --- Hauptcontainer ---
+        main_frame = ctk.CTkFrame(self.root, fg_color="transparent")
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+
+        # --- Kopfbereich ---
+        self._build_header(main_frame)
+
+        # --- Ordner-Auswahl ---
+        self._build_folder_section(main_frame)
+
+        # --- Statistik-Karten ---
+        self._build_stats_section(main_frame)
+
+        # --- Aktionsleiste ---
+        self._build_action_bar(main_frame)
+
+        # --- Track-Tabelle ---
+        self._build_tree_section(main_frame)
+
+        # --- Statusleiste ---
+        self._build_status_bar(main_frame)
+
+    def _build_header(self, parent):
+        header = ctk.CTkFrame(parent, fg_color="transparent")
+        header.pack(fill=tk.X, pady=(0, 15))
+
+        title_frame = ctk.CTkFrame(header, fg_color="transparent")
+        title_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ctk.CTkLabel(
+            title_frame,
+            text="♪ Engine DJ Dead Track Cleaner",
+            font=ctk.CTkFont(size=26, weight="bold"),
+        ).pack(anchor=tk.W)
+
+        ctk.CTkLabel(
+            title_frame,
+            text="Bereinige tote Tracks aus deiner Engine-DJ-Datenbank",
+            font=ctk.CTkFont(size=13),
+            text_color="gray",
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        ctk.CTkButton(
+            header,
+            text="Hilfe",
+            width=90,
+            height=32,
+            corner_radius=8,
+            fg_color=("gray75", "gray30"),
+            hover_color=("gray65", "gray40"),
+            command=self.open_help,
+        ).pack(side=tk.RIGHT)
+
+    def _build_folder_section(self, parent):
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.pack(fill=tk.X, pady=(0, 15))
+
+        ctk.CTkLabel(
+            card,
+            text="Musik-/Laufwerksordner",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(anchor=tk.W, padx=15, pady=(12, 5))
+
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill=tk.X, padx=15, pady=(0, 15))
+
+        self.path_entry = ctk.CTkEntry(
+            row,
+            textvariable=self.base_dir,
+            placeholder_text="z. B. C:\\Users\\Name\\Music",
+            height=36,
+        )
+        self.path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+
+        ctk.CTkButton(
+            row,
+            text="Durchsuchen",
+            width=120,
+            height=36,
+            corner_radius=8,
+            command=self.browse_folder,
+        ).pack(side=tk.LEFT)
+
+    def _build_stats_section(self, parent):
+        stats_frame = ctk.CTkFrame(parent, fg_color="transparent")
+        stats_frame.pack(fill=tk.X, pady=(0, 15))
+
+        # Karte 1: Gefundene tote Tracks
+        card1 = ctk.CTkFrame(stats_frame, corner_radius=12)
+        card1.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+
+        ctk.CTkLabel(
+            card1,
+            text="Gefundene tote Tracks",
+            font=ctk.CTkFont(size=12),
+            text_color="gray",
+        ).pack(anchor=tk.W, padx=15, pady=(10, 0))
+
+        self.found_count_label = ctk.CTkLabel(
+            card1,
+            text="0",
+            font=ctk.CTkFont(size=32, weight="bold"),
+        )
+        self.found_count_label.pack(anchor=tk.W, padx=15, pady=(0, 10))
+
+        # Karte 2: Ausgewählte Tracks
+        card2 = ctk.CTkFrame(stats_frame, corner_radius=12)
+        card2.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0))
+
+        ctk.CTkLabel(
+            card2,
+            text="Ausgewählte Tracks",
+            font=ctk.CTkFont(size=12),
+            text_color="gray",
+        ).pack(anchor=tk.W, padx=15, pady=(10, 0))
+
+        self.selected_count_label = ctk.CTkLabel(
+            card2,
+            text="0",
+            font=ctk.CTkFont(size=32, weight="bold"),
+        )
+        self.selected_count_label.pack(anchor=tk.W, padx=15, pady=(0, 10))
+
+    def _build_action_bar(self, parent):
+        action_frame = ctk.CTkFrame(parent, fg_color="transparent")
+        action_frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.scan_btn = ctk.CTkButton(
+            action_frame,
+            text="Scannen",
+            width=140,
+            height=40,
+            corner_radius=10,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=self.start_scan,
+        )
+        self.scan_btn.pack(side=tk.LEFT)
+
+        ctk.CTkButton(
+            action_frame,
+            text="Alle auswählen",
+            width=130,
+            height=40,
+            corner_radius=10,
+            fg_color=("gray75", "gray30"),
+            hover_color=("gray65", "gray40"),
+            command=self.select_all,
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        ctk.CTkButton(
+            action_frame,
+            text="Keine auswählen",
+            width=130,
+            height=40,
+            corner_radius=10,
+            fg_color=("gray75", "gray30"),
+            hover_color=("gray65", "gray40"),
+            command=self.select_none,
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        self.delete_btn = ctk.CTkButton(
+            action_frame,
+            text="Ausgewählte löschen",
+            width=180,
+            height=40,
+            corner_radius=10,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#d32f2f",
+            hover_color="#b71c1c",
+            command=self.delete_selected,
+            state=tk.DISABLED,
+        )
+        self.delete_btn.pack(side=tk.RIGHT)
+
+    def _build_tree_section(self, parent):
+        tree_frame = ctk.CTkFrame(parent, corner_radius=12)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+
+        columns = ("id", "artist", "title", "path")
+        self.tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended")
+        self.tree.heading("id", text="ID")
+        self.tree.heading("artist", text="Künstler")
+        self.tree.heading("title", text="Titel")
+        self.tree.heading("path", text="Pfad")
+        self.tree.column("id", width=60, anchor=tk.CENTER, stretch=False)
+        self.tree.column("artist", width=200, anchor=tk.W)
+        self.tree.column("title", width=250, anchor=tk.W)
+        self.tree.column("path", width=400, anchor=tk.W)
+
+        scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
+
+        self.tree.bind("<<TreeviewSelect>>", self._update_selection_count)
+
+    def _build_status_bar(self, parent):
+        self.status_var = tk.StringVar(value="Bitte Ordner wählen und Scannen starten.")
+        status_label = ctk.CTkLabel(
+            parent,
+            textvariable=self.status_var,
+            font=ctk.CTkFont(size=12),
+            text_color="gray",
+            anchor=tk.W,
+        )
+        status_label.pack(fill=tk.X, pady=(10, 0))
+
+    def browse_folder(self):
+        folder = filedialog.askdirectory(initialdir=self.base_dir.get())
+        if folder:
+            self.base_dir.set(folder)
+
+    def start_scan(self):
+        if self.scanning:
+            return
+
+        base_dir = self.base_dir.get().strip()
+        if not base_dir or not os.path.isdir(base_dir):
+            messagebox.showerror("Fehler", "Bitte einen gültigen Ordner auswählen.")
+            return
+
+        engine_lib = find_engine_library(base_dir)
+        if engine_lib is None:
+            self.status_var.set("Keine Engine Library gefunden.")
+            self.found_count_label.configure(text="0")
+            self.selected_count_label.configure(text="0")
+            messagebox.showwarning(
+                "Keine Engine Library",
+                "In diesem Ordner wurde keine Engine Library gefunden.\n"
+                "Bitte wähle den Ordner, der die Engine Library enthält\n"
+                "(oder die Engine Library selbst)."
+            )
+            return
+
+        db_path = get_db_path(engine_lib)
+        self.scanning = True
+        self.scan_btn.configure(state=tk.DISABLED)
+        self.delete_btn.configure(state=tk.DISABLED)
+        self.status_var.set("Scanne Datenbank...")
+        self._clear_tree()
+        self.found_count_label.configure(text="...")
+        self.selected_count_label.configure(text="0")
+
+        thread = threading.Thread(target=self._scan_worker, args=(engine_lib, db_path), daemon=True)
+        thread.start()
+        self.root.after(100, self._poll_queue)
+
+    def _scan_worker(self, engine_lib, db_path):
+        try:
+            dead_tracks = find_dead_tracks(engine_lib, db_path)
+            self.scan_queue.put(("done", dead_tracks, db_path))
+        except Exception as exc:
+            self.scan_queue.put(("error", str(exc), None))
+
+    def _poll_queue(self):
+        try:
+            while True:
+                msg_type, data, db_path = self.scan_queue.get_nowait()
+                if msg_type == "done":
+                    self._on_scan_done(data, db_path)
+                elif msg_type == "error":
+                    self._on_scan_error(data)
+        except queue.Empty:
+            pass
+
+        if self.scanning:
+            self.root.after(100, self._poll_queue)
+
+    def _on_scan_done(self, dead_tracks, db_path):
+        self.scanning = False
+        self.scan_btn.configure(state=tk.NORMAL)
+        self.db_path = db_path
+        self.dead_tracks = dead_tracks
+        self.tracks_by_id = {t["id"]: t for t in dead_tracks}
+        self._populate_tree(dead_tracks)
+
+        count = len(dead_tracks)
+        self.found_count_label.configure(text=str(count))
+        if count == 0:
+            self.status_var.set("Keine toten Tracks gefunden.")
+            self.delete_btn.configure(state=tk.DISABLED)
+        else:
+            self.status_var.set(f"{count} tote Tracks gefunden. Bitte Auswahl treffen und löschen bestätigen.")
+            self.delete_btn.configure(state=tk.NORMAL)
+
+    def _on_scan_error(self, error_msg):
+        self.scanning = False
+        self.scan_btn.configure(state=tk.NORMAL)
+        self.found_count_label.configure(text="0")
+        self.selected_count_label.configure(text="0")
+        self.status_var.set(f"Fehler beim Scannen: {error_msg}")
+        messagebox.showerror("Fehler", f"Fehler beim Scannen der Datenbank:\n{error_msg}")
+
+    def _clear_tree(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.tracks_by_id = {}
+        self.dead_tracks = []
+        self.selected_count_label.configure(text="0")
+        self.found_count_label.configure(text="0")
+
+    def _populate_tree(self, tracks):
+        self._clear_tree()
+        for track in tracks:
+            track_id_str = str(track["id"])
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=track_id_str,
+                values=(track_id_str, track["artist"], track["title"], track["path"]),
+            )
+        self._update_selection_count()
+
+    def _update_selection_count(self, event=None):
+        selected = self.tree.selection()
+        self.selected_count_label.configure(text=str(len(selected)))
+        total = len(self.dead_tracks)
+        if total == 0:
+            self.status_var.set("Keine toten Tracks gefunden.")
+        else:
+            self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
+
+    def select_all(self):
+        for item in self.tree.get_children():
+            self.tree.selection_add(item)
+        self._update_selection_count()
+
+    def select_none(self):
+        for item in self.tree.get_children():
+            self.tree.selection_remove(item)
+        self._update_selection_count()
+
+    def delete_selected(self):
+        selected_iids = self.tree.selection()
+        if not selected_iids:
+            messagebox.showinfo("Hinweis", "Bitte mindestens einen Track auswählen.")
+            return
+
+        selected_tracks = []
+        for iid in selected_iids:
+            track = self.tracks_by_id.get(iid)
+            if track:
+                selected_tracks.append(track)
+            else:
+                # Debug: print what's happening
+                print(f"DEBUG: iid='{iid}', tracks_by_id keys={list(self.tracks_by_id.keys())[:5]}")
+
+        if not selected_tracks:
+            messagebox.showerror("Fehler", "Ausgewählte Tracks konnten nicht zugeordnet werden.")
+            return
+
+        # Bestätigungsdialog mit Übersicht
+        preview_lines = []
+        for i, track in enumerate(selected_tracks[:30], 1):
+            preview_lines.append(f"{i}. {track['artist']} - {track['title']}")
+        if len(selected_tracks) > 30:
+            preview_lines.append(f"... und {len(selected_tracks) - 30} weitere")
+
+        preview_text = "\n".join(preview_lines)
+        confirm = messagebox.askyesno(
+            "Löschen bestätigen",
+            f"Du bist dabei, {len(selected_tracks)} tote Tracks aus der Engine-DJ-Datenbank zu löschen.\n\n"
+            f"{preview_text}\n\n"
+            "Ein Backup der Datenbank wird automatisch erstellt.\n\n"
+            "Wirklich löschen?"
+        )
+
+        if not confirm:
+            return
+
+        track_ids = [t["id"] for t in selected_tracks]
+        try:
+            deleted = delete_dead_tracks(self.db_path, track_ids)
+            messagebox.showinfo("Erfolg", f"{deleted} Tracks wurden erfolgreich gelöscht.\nEin Backup wurde erstellt.")
+            # Nach dem Löschen neu scannen, um die Ansicht zu aktualisieren
+            self.start_scan()
+        except Exception as exc:
+            messagebox.showerror("Fehler", f"Fehler beim Löschen:\n{exc}")
+
+    def open_help(self):
+        help_window = ctk.CTkToplevel(self.root)
+        help_window.title("Hilfe & Anleitung")
+        help_window.geometry("650x550")
+        help_window.minsize(500, 400)
+        help_window.transient(self.root)
+        help_window.grab_set()
+
+        # Header
+        header = ctk.CTkFrame(help_window, fg_color="transparent")
+        header.pack(fill=tk.X, padx=20, pady=(20, 10))
+
+        ctk.CTkLabel(
+            header,
+            text="Hilfe & Anleitung",
+            font=ctk.CTkFont(size=22, weight="bold"),
+        ).pack(anchor=tk.W)
+
+        ctk.CTkLabel(
+            header,
+            text=f"Engine DJ Dead Track Cleaner v{APP_VERSION}",
+            font=ctk.CTkFont(size=12),
+            text_color="gray",
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        # Scrollbarer Inhalt
+        content = ctk.CTkScrollableFrame(help_window, fg_color="transparent")
+        content.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 20))
+
+        help_text = """ANLEITUNG
+
+1. Ordner auswählen
+   Wähle den Ordner, der deine Engine Library enthält.
+   Das ist meist dein Musikordner (z. B. C:\\Users\\Name\\Music)
+   oder ein externes Laufwerk. Du kannst auch direkt den
+   Ordner "Engine Library" selbst auswählen.
+
+2. Scannen
+   Klicke auf "Scannen". Das Programm durchsucht die
+   Engine-DJ-Datenbank nach Tracks, deren Audiodatei
+   nicht mehr existiert (z. B. weil die Datei verschoben
+   oder gelöscht wurde).
+
+3. Auswahl treffen
+   In der Tabelle siehst du alle gefundenen toten Tracks.
+   Klicke auf die gewünschten Zeilen, um sie auszuwählen.
+   Mit "Alle auswählen" oder "Keine auswählen" kannst du
+   die Auswahl schnell anpassen.
+
+4. Löschen
+   Klicke auf "Ausgewählte löschen". Ein Bestätigungsdialog
+   zeigt dir, welche Tracks gelöscht werden. Erst nach deiner
+   Bestätigung werden die Einträge aus der Datenbank entfernt.
+
+
+HÄUFIGE FRAGEN
+
+Was wird gelöscht?
+   Nur die Datenbankeinträge in Engine DJ werden entfernt.
+   Die eigentlichen Audiodateien bleiben unverändert.
+
+Wird ein Backup erstellt?
+   Ja. Vor jedem Löschvorgang wird automatisch ein Backup
+   der Datenbank erstellt (z. B. m.db.backup_20251230_120000).
+
+Was, wenn ich die Engine Library nicht finde?
+   Stelle sicher, dass du den Ordner wählst, in dem sich
+   der Unterordner "Engine Library" befindet. Oder wähle
+   direkt den Ordner "Engine Library" aus.
+
+Tastenkürzel
+   F1 öffnet diese Hilfe.
+
+
+FEHLERBEHEBUNG
+
+„Keine Engine Library gefunden“
+   Der gewählte Ordner enthält keine Engine Library.
+   Wähle einen übergeordneten Ordner oder die Engine
+   Library selbst.
+
+„Fehler beim Scannen“
+   Die Datenbank ist möglicherweise beschädigt oder wird
+   gerade von Engine DJ verwendet. Schließe Engine DJ und
+   versuche es erneut.
+
+Tracks werden nicht gefunden
+   Engine DJ speichert Dateipfade relativ. Wenn deine
+   Musik auf einem anderen Laufwerk liegt, wähle dieses
+   Laufwerk als Ordner aus.
+
+
+Über dieses Programm
+Version: {version}
+Das Programm ist Open Source und kann frei verwendet werden.
+""".format(version=APP_VERSION)
+
+        textbox = ctk.CTkTextbox(
+            content,
+            wrap="word",
+            font=ctk.CTkFont(size=12),
+            state="normal",
+        )
+        textbox.pack(fill=tk.BOTH, expand=True)
+        textbox.insert("1.0", help_text)
+        textbox.configure(state="disabled")
+
+    def on_close(self):
+        self.root.destroy()
+
+
+def main():
+    root = ctk.CTk()
+    app = EngineCleanerApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
