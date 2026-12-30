@@ -286,9 +286,9 @@ class EngineCleanerApp:
         self.scan_queue = queue.Queue()
         self.scanning = False
         self.playlists = []
-        self.selected_playlist = tk.StringVar(value="Alle Playlists")
         self.selected_playlists = set()  # Set of selected playlist IDs
         self.selected_track_ids = set()  # Set of selected track IDs (persistent across playlist changes)
+        self.playlist_tracks = {}  # Maps playlist ID to list of track IDs
         self.total_tracks_count = 0
 
         self._configure_treeview_style()
@@ -431,7 +431,7 @@ class EngineCleanerApp:
             command=self.browse_folder,
         ).pack(side=tk.LEFT)
 
-        # Playlist-Auswahl mit Kontrollkästchen
+        # Playlist-Auswahl mit Baumstruktur
         ctk.CTkLabel(
             card,
             text="Playlists (optional)",
@@ -441,12 +441,27 @@ class EngineCleanerApp:
         row2 = ctk.CTkFrame(card, fg_color="transparent")
         row2.pack(fill=tk.X, padx=15, pady=(0, 15))
 
-        # Container für Playlist-Kontrollkästchen
-        self.playlist_container = ctk.CTkScrollableFrame(row2, height=100, fg_color="transparent")
-        self.playlist_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+        # Treeview für Playlists und Tracks
+        self.playlist_tree = ttk.Treeview(row2, columns=("track_id",), show="tree", selectmode="extended", height=120)
+        self.playlist_tree.heading("#0", text="Playlists & Tracks")
+        self.playlist_tree.column("#0", width=250)
+        self.playlist_tree.column("track_id", width=0, stretch=False)  # Hidden column for track ID
+        self.playlist_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
 
-        # Playlist-Kontrollkästchen werden dynamisch hinzugefügt
-        self.playlist_checkboxes = {}  # Maps playlist ID to checkbox widget
+        # Scrollbar für Playlist-Tree
+        playlist_scroll = ttk.Scrollbar(row2, orient=tk.VERTICAL, command=self.playlist_tree.yview)
+        self.playlist_tree.configure(yscrollcommand=playlist_scroll.set)
+        playlist_scroll.pack(side=tk.LEFT, fill=tk.Y)
+
+        # Playlist-Tree-Styling
+        playlist_style = ttk.Style()
+        playlist_style.theme_use("clam")
+        if ctk.get_appearance_mode() == "Dark":
+            playlist_style.configure("Treeview", background="#2b2b2b", foreground="#ffffff", fieldbackground="#2b2b2b")
+            playlist_style.map("Treeview", background=[("selected", "#1f6aa5")], foreground=[("selected", "#ffffff")])
+        else:
+            playlist_style.configure("Treeview", background="#ffffff", foreground="#000000", fieldbackground="#ffffff")
+            playlist_style.map("Treeview", background=[("selected", "#1f6aa5")], foreground=[("selected", "#ffffff")])
 
         # Buttons für Playlist-Auswahl
         btn_frame = ctk.CTkFrame(row2, fg_color="transparent")
@@ -454,20 +469,31 @@ class EngineCleanerApp:
 
         ctk.CTkButton(
             btn_frame,
-            text="Alle",
+            text="Alle\nauswählen",
             width=70,
-            height=30,
+            height=50,
             corner_radius=6,
             command=self.select_all_playlists,
         ).pack(pady=(0, 5))
 
         ctk.CTkButton(
             btn_frame,
-            text="Keine",
+            text="Keine\nauswählen",
             width=70,
-            height=30,
+            height=50,
             corner_radius=6,
             command=self.deselect_all_playlists,
+        ).pack(pady=(0, 5))
+
+        ctk.CTkButton(
+            btn_frame,
+            text="Auswahl\nscannen",
+            width=70,
+            height=50,
+            corner_radius=6,
+            fg_color="#1f6aa5",
+            hover_color="#1558a5",
+            command=self.scan_selected_tracks,
         ).pack(pady=(0, 5))
 
     def _build_stats_section(self, parent):
@@ -608,26 +634,105 @@ class EngineCleanerApp:
         if folder:
             self.base_dir.set(folder)
 
+    def _build_playlist_tree(self, db_path):
+        """Baut den Playlist-Baum mit Playlists und Tracks."""
+        # Clear existing tree
+        for item in self.playlist_tree.get_children():
+            self.playlist_tree.delete(item)
+
+        # Get columns for Track table
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM Track LIMIT 1")
+        track_columns = [desc[0] for desc in cursor.description]
+
+        track_id_col = None
+        title_col = None
+        artist_col = None
+        for col in track_columns:
+            col_lower = col.lower()
+            if "id" in col_lower and track_id_col is None:
+                track_id_col = col
+            if "title" in col_lower and title_col is None:
+                title_col = col
+            if "artist" in col_lower and artist_col is None:
+                artist_col = col
+
+        # Get PlaylistEntity columns
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = [row[0] for row in cursor.fetchall()]
+        pe_table = None
+        for table_name in ["PlaylistEntity", "Playlistentity", "playlistentity", "playlist_entity"]:
+            if table_name in tables:
+                pe_table = table_name
+                break
+
+        if pe_table:
+            cursor.execute(f"SELECT * FROM {pe_table} LIMIT 1")
+            pe_columns = [desc[0] for desc in cursor.description]
+            pe_track_id_col = None
+            pe_playlist_id_col = None
+            for col in pe_columns:
+                col_lower = col.lower()
+                if "trackid" in col_lower or "track_id" in col_lower:
+                    pe_track_id_col = col
+                if "playlistid" in col_lower or "playlist_id" in col_lower or "plid" in col_lower or "listid" in col_lower or "list_id" in col_lower:
+                    pe_playlist_id_col = col
+
+            # Build tree for each playlist
+            for playlist in self.playlists:
+                pid = playlist["id"]
+                name = playlist["name"]
+                playlist_node = self.playlist_tree.insert("", tk.END, text=name, values=("",))
+
+                # Get tracks for this playlist
+                cursor.execute(
+                    f"SELECT t.{track_id_col}, t.{title_col}, t.{artist_col} FROM Track t "
+                    f"JOIN {pe_table} pe ON t.{track_id_col} = pe.{pe_track_id_col} "
+                    f"WHERE pe.{pe_playlist_id_col} = ?",
+                    (pid,)
+                )
+                tracks = cursor.fetchall()
+                self.playlist_tracks[pid] = [str(t[0]) for t in tracks]
+
+                for track in tracks:
+                    track_id_str = str(track[0])
+                    track_title = track[1] or ""
+                    track_artist = track[2] or ""
+                    display_text = f"{track_artist} - {track_title}" if track_artist else track_title
+                    self.playlist_tree.insert(playlist_node, tk.END, text=display_text, values=(track_id_str,))
+
+        conn.close()
+
     def select_all_playlists(self):
-        """Alle Playlists auswählen."""
-        for pid, checkbox in self.playlist_checkboxes.items():
-            checkbox.select()
-            self.selected_playlists.add(pid)
+        """Alle Playlists und Tracks auswählen."""
+        for item in self.playlist_tree.get_children():
+            self.playlist_tree.selection_add(item)
+            # Expand all playlists
+            self.playlist_tree.item(item, open=True)
+            for child in self.playlist_tree.get_children(item):
+                self.playlist_tree.selection_add(child)
 
     def deselect_all_playlists(self):
-        """Keine Playlists auswählen."""
-        for pid, checkbox in self.playlist_checkboxes.items():
-            checkbox.deselect()
-            self.selected_playlists.clear()
+        """Keine Playlists oder Tracks auswählen."""
+        self.playlist_tree.selection_remove(self.playlist_tree.selection())
 
-    def toggle_playlist_selection(self, playlist_id):
-        """Wird aufgerufen, wenn eine Playlist Checkbox geändert wird."""
-        checkbox = self.playlist_checkboxes.get(playlist_id)
-        if checkbox:
-            if checkbox.get():
-                self.selected_playlists.add(playlist_id)
-            else:
-                self.selected_playlists.discard(playlist_id)
+    def scan_selected_tracks(self):
+        """Scanne nur die ausgewählten Tracks aus dem Playlist-Baum."""
+        selected_items = self.playlist_tree.selection()
+        track_ids = []
+        for item in selected_items:
+            track_id = self.playlist_tree.item(item, "values")[0]
+            if track_id:  # It's a track (not a playlist)
+                track_ids.append(track_id)
+
+        if not track_ids:
+            messagebox.showinfo("Hinweis", "Bitte wähle mindestens einen Track aus dem Playlist-Baum aus.")
+            return
+
+        # Override dead_tracks with selected tracks only
+        self.dead_tracks = [self.tracks_by_id.get(tid) for tid in track_ids if tid in self.tracks_by_id]
+        self._populate_tree(self.dead_tracks)
 
     def start_scan(self):
         if self.scanning:
@@ -653,30 +758,10 @@ class EngineCleanerApp:
 
         db_path = get_db_path(engine_lib)
 
-        # Playlists laden
+        # Playlists laden und Baum bauen
         try:
             self.playlists = get_playlists(db_path)
-            # Checkboxen bauen
-            for widget in self.playlist_container.winfo_children():
-                widget.destroy()
-            self.playlist_checkboxes.clear()
-
-            for playlist in self.playlists:
-                pid = playlist["id"]
-                name = playlist["name"]
-                checkbox = ctk.CTkCheckBox(
-                    self.playlist_container,
-                    text=name,
-                    command=lambda p=pid: self.toggle_playlist_selection(p),
-                    onvalue=True,
-                    offvalue=False,
-                )
-                checkbox.pack(anchor=tk.W, pady=2)
-                self.playlist_checkboxes[pid] = checkbox
-
-                # Selection wiederherstellen
-                if pid in self.selected_playlists:
-                    checkbox.select()
+            self._build_playlist_tree(db_path)
         except Exception as exc:
             print(f"Fehler beim Laden der Playlists: {exc}")
             self.playlists = []
