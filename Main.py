@@ -291,6 +291,7 @@ class EngineCleanerApp:
         self.playlist_track_data = {}  # Maps playlist ID to list of track data
         self.playlist_arrow_buttons = {}  # Maps playlist ID to arrow button widget
         self.playlist_treeviews = {}  # Maps playlist ID to treeview widget
+        self.playlist_expanded = {}  # Maps playlist ID to expanded state
         self.total_tracks_count = 0
 
         self._configure_treeview_style()
@@ -638,6 +639,7 @@ class EngineCleanerApp:
         for pid, treeview in self.playlist_treeviews.items():
             if treeview.winfo_ismapped():
                 treeview.pack_forget()
+            self.playlist_expanded[pid] = False
             arrow_btn = self.playlist_arrow_buttons.get(pid)
             if arrow_btn:
                 arrow_btn.configure(text="▼")
@@ -653,21 +655,6 @@ class EngineCleanerApp:
 
     def show_playlist_tracks_tree(self, playlist_id):
         """Zeigt die Tracks einer Playlist direkt unter der Playlist an (aufklappbar)."""
-        # Check if treeview already exists for this playlist
-        if playlist_id in self.playlist_treeviews:
-            # Toggle visibility
-            treeview = self.playlist_treeviews[playlist_id]
-            arrow_btn = self.playlist_arrow_buttons.get(playlist_id)
-            if treeview.winfo_ismapped():
-                treeview.pack_forget()
-                if arrow_btn:
-                    arrow_btn.configure(text="▼")
-            else:
-                treeview.pack(fill=tk.X, pady=(2, 5))
-                if arrow_btn:
-                    arrow_btn.configure(text="▲")
-            return
-
         tracks = self.playlist_track_data.get(playlist_id, [])
         if not tracks:
             messagebox.showinfo("Hinweis", "Keine Tracks in dieser Playlist.")
@@ -676,6 +663,22 @@ class EngineCleanerApp:
         # Get the arrow button widget and its parent frame
         arrow_btn = self.playlist_arrow_buttons.get(playlist_id)
         if not arrow_btn:
+            return
+
+        # Check if treeview already exists for this playlist
+        if playlist_id in self.playlist_treeviews:
+            # Toggle visibility
+            treeview = self.playlist_treeviews[playlist_id]
+            if treeview.winfo_ismapped():
+                # Collapse
+                treeview.pack_forget()
+                self.playlist_expanded[playlist_id] = False
+                arrow_btn.configure(text="▼")
+            else:
+                # Expand
+                treeview.pack(fill=tk.X, pady=(2, 5))
+                self.playlist_expanded[playlist_id] = True
+                arrow_btn.configure(text="▲")
             return
 
         # Find the playlist frame
@@ -715,11 +718,11 @@ class EngineCleanerApp:
 
         # Store and pack
         self.playlist_treeviews[playlist_id] = treeview
+        self.playlist_expanded[playlist_id] = True
         treeview.pack(fill=tk.X, pady=(2, 5))
         
         # Update arrow button
-        if arrow_btn:
-            arrow_btn.configure(text="▲")
+        arrow_btn.configure(text="▲")
 
     def on_playlist_tree_select(self, event, playlist_id):
         """Wird aufgerufen, wenn die Auswahl in einer Playlist-Treeview geändert wird."""
@@ -858,6 +861,7 @@ class EngineCleanerApp:
             self.playlist_checkboxes.clear()
             self.playlist_arrow_buttons.clear()
             self.playlist_treeviews.clear()
+            self.playlist_expanded.clear()
 
             for playlist in self.playlists:
                 pid = playlist["id"]
