@@ -22,6 +22,12 @@ if ! python3 -c "import tkinter" 2>/dev/null; then
     exit 1
 fi
 
+# Prüfe Command Line Developer Tools
+if ! command -v lipo &> /dev/null; then
+    osascript -e 'display dialog "Command Line Developer Tools nicht gefunden.\n\nBitte installiere sie mit folgendem Terminal-Befehl:\n\nxcode-select --install\n\nNach der Installation terminal schließen und dieses Script erneut ausführen." buttons {"OK"} default button "OK" with icon stop'
+    exit 1
+fi
+
 # Baue App
 if [ ! -f "build_mac.sh" ]; then
     osascript -e 'display dialog "build_mac.sh wurde nicht gefunden." buttons {"OK"} default button "OK" with icon stop'
