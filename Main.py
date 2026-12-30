@@ -46,8 +46,37 @@ def get_playlists(db_path):
     """Liest alle Playlists aus der Datenbank."""
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, name FROM Playlist ORDER BY name")
-    playlists = cursor.fetchall()
+
+    # Verschiedene mögliche Tabellennamen prüfen
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tables = [row[0] for row in cursor.fetchall()]
+
+    playlists = []
+
+    # Versuche verschiedene Tabellennamen
+    for table_name in ["Playlist", "Playlists", "playlist", "playlists"]:
+        if table_name in tables:
+            try:
+                cursor.execute(f"SELECT * FROM {table_name} LIMIT 1")
+                columns = [desc[0] for desc in cursor.description]
+
+                # Suche nach id und name oder ähnlichen Spalten
+                id_col = None
+                name_col = None
+                for col in columns:
+                    col_lower = col.lower()
+                    if "id" in col_lower and id_col is None:
+                        id_col = col
+                    if "name" in col_lower or "title" in col_lower:
+                        name_col = col
+
+                if id_col and name_col:
+                    cursor.execute(f"SELECT {id_col}, {name_col} FROM {table_name} ORDER BY {name_col}")
+                    playlists = cursor.fetchall()
+                    break
+            except Exception as e:
+                pass
+
     conn.close()
     return [{"id": pid, "name": name or f"Playlist {pid}"} for pid, name in playlists]
 
