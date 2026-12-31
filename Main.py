@@ -664,6 +664,7 @@ class EngineCleanerApp:
                 if treeview and treeview.winfo_ismapped():
                     treeview.selection_set(treeview.get_children())
                     self._update_selection_count_from_playlists()
+                    self._sync_playlist_selection_to_main_tree()
             else:
                 self.selected_playlists.discard(playlist_id)
                 # If treeview is open, deselect all tracks
@@ -671,6 +672,7 @@ class EngineCleanerApp:
                 if treeview and treeview.winfo_ismapped():
                     treeview.selection_remove(treeview.get_children())
                     self._update_selection_count_from_playlists()
+                    self._sync_playlist_selection_to_main_tree()
 
     def show_playlist_tracks_tree(self, playlist_id):
         """Zeigt die Tracks einer Playlist direkt unter der Playlist an (aufklappbar)."""
@@ -740,6 +742,9 @@ class EngineCleanerApp:
         if checkbox and checkbox.get():
             # If checkbox is checked, select all tracks
             treeview.selection_set(treeview.get_children())
+        else:
+            # Sync with main tree selection
+            self._sync_main_tree_selection_to_playlists()
 
         # Bind selection
         treeview.bind("<<TreeviewSelect>>", lambda e, pid=playlist_id: self.on_playlist_tree_select(e, pid))
@@ -762,6 +767,9 @@ class EngineCleanerApp:
         """Wird aufgerufen, wenn die Auswahl in einer Playlist-Treeview geändert wird."""
         # Update playlist checkbox state based on track selection
         self._update_playlist_checkbox_state(playlist_id)
+
+        # Sync selection with main tree
+        self._sync_playlist_selection_to_main_tree()
 
         # Update selected tracks counter from all playlist treeviews
         self._update_selection_count_from_playlists()
@@ -832,6 +840,51 @@ class EngineCleanerApp:
                 total_selected += len(selected)
 
         self.selected_count_label.configure(text=str(total_selected))
+
+    def _sync_playlist_selection_to_main_tree(self):
+        """Synchronisiert die Auswahl aus Playlist-Treeviews zur Haupttabelle."""
+        # Get all selected track IDs from all playlist treeviews
+        selected_track_ids = set()
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                selected = treeview.selection()
+                for item in selected:
+                    values = treeview.item(item, "values")
+                    if values[0]:
+                        selected_track_ids.add(values[0])
+
+        # Update main tree selection
+        # First, deselect all in main tree
+        self.tree.selection_remove(self.tree.selection())
+
+        # Then, select matching tracks
+        for track_id in selected_track_ids:
+            if track_id in self.tracks_by_id:
+                self.tree.selection_add(track_id)
+
+        # Update persistent selection set
+        self.selected_track_ids = set(self.tree.selection())
+
+    def _sync_main_tree_selection_to_playlists(self):
+        """Synchronisiert die Auswahl aus der Haupttabelle zu Playlist-Treeviews."""
+        # Get selected track IDs from main tree
+        selected_track_ids = set(self.tree.selection())
+
+        # Update each playlist treeview
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                # Deselect all first
+                treeview.selection_remove(treeview.get_children())
+
+                # Select matching tracks
+                all_items = treeview.get_children()
+                for item in all_items:
+                    values = treeview.item(item, "values")
+                    if values[0] and values[0] in selected_track_ids:
+                        treeview.selection_add(item)
+
+                # Update checkbox state
+                self._update_playlist_checkbox_state(pid)
 
     def load_selected_playlist_tracks(self):
         """Lädt die ausgewählten Tracks aus allen aufklappbaren Playlists in die Haupttabelle."""
@@ -1123,14 +1176,21 @@ class EngineCleanerApp:
         else:
             self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
 
+        # Sync selection to playlist treeviews
+        self._sync_main_tree_selection_to_playlists()
+
     def select_all(self):
         items = self.tree.get_children()
         self.tree.selection_set(items)  # Bulk selection
         self._update_selection_count()
+        # Sync to playlist treeviews
+        self._sync_main_tree_selection_to_playlists()
 
     def select_none(self):
         self.tree.selection_remove(self.tree.selection())  # Bulk deselect
         self._update_selection_count()
+        # Sync to playlist treeviews
+        self._sync_main_tree_selection_to_playlists()
 
     def delete_selected(self):
         selected_iids = self.tree.selection()
