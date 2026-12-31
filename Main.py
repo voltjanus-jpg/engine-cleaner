@@ -663,12 +663,14 @@ class EngineCleanerApp:
                 treeview = self.playlist_treeviews.get(playlist_id)
                 if treeview and treeview.winfo_ismapped():
                     treeview.selection_set(treeview.get_children())
+                    self._update_selection_count_from_playlists()
             else:
                 self.selected_playlists.discard(playlist_id)
                 # If treeview is open, deselect all tracks
                 treeview = self.playlist_treeviews.get(playlist_id)
                 if treeview and treeview.winfo_ismapped():
                     treeview.selection_remove(treeview.get_children())
+                    self._update_selection_count_from_playlists()
 
     def show_playlist_tracks_tree(self, playlist_id):
         """Zeigt die Tracks einer Playlist direkt unter der Playlist an (aufklappbar)."""
@@ -742,6 +744,9 @@ class EngineCleanerApp:
         # Bind selection
         treeview.bind("<<TreeviewSelect>>", lambda e, pid=playlist_id: self.on_playlist_tree_select(e, pid))
 
+        # Update selection counter after binding
+        self._update_selection_count_from_playlists()
+
         # Bind click outside to close treeview
         treeview.bind("<Button-1>", lambda e, pid=playlist_id: self.on_treeview_click(e, pid))
 
@@ -758,6 +763,9 @@ class EngineCleanerApp:
         # Update playlist checkbox state based on track selection
         self._update_playlist_checkbox_state(playlist_id)
 
+        # Update selected tracks counter from all playlist treeviews
+        self._update_selection_count_from_playlists()
+
     def on_treeview_click(self, event, playlist_id):
         """Wird aufgerufen, wenn auf die Treeview geklickt wird."""
         # This method can be used to handle click events if needed
@@ -772,6 +780,8 @@ class EngineCleanerApp:
                 arrow_btn = self.playlist_arrow_buttons.get(pid)
                 if arrow_btn:
                     arrow_btn.configure(text="▼")
+        # Reset selection counter when all are closed
+        self.selected_count_label.configure(text="0")
 
     def _update_playlist_checkbox_state(self, playlist_id):
         """Aktualisiert den Status der Playlist-Checkbox basierend auf der Track-Auswahl."""
@@ -812,6 +822,16 @@ class EngineCleanerApp:
             self.selected_playlists.discard(playlist_id)
             if playlist_name:
                 checkbox.configure(text=f"- {playlist_name}")
+
+    def _update_selection_count_from_playlists(self):
+        """Zählt alle ausgewählten Tracks aus allen Playlist-Treeviews und aktualisiert den Zähler."""
+        total_selected = 0
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                selected = treeview.selection()
+                total_selected += len(selected)
+
+        self.selected_count_label.configure(text=str(total_selected))
 
     def load_selected_playlist_tracks(self):
         """Lädt die ausgewählten Tracks aus allen aufklappbaren Playlists in die Haupttabelle."""
