@@ -910,7 +910,7 @@ class EngineCleanerApp:
                     all_items = treeview.get_children()
                     for item in all_items:
                         values = treeview.item(item, "values")
-                        if values[0] and values[0] in selected_track_ids:
+                        if values and len(values) > 0 and values[0] in selected_track_ids:
                             treeview.selection_add(item)
 
                     # Update checkbox state
@@ -1217,8 +1217,9 @@ class EngineCleanerApp:
             else:
                 self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
 
-            # Sync selection to playlist treeviews
-            self._sync_main_tree_selection_to_playlists()
+            # Sync selection to playlist treeviews (only if playlists are loaded)
+            if self.playlist_treeviews:
+                self._sync_main_tree_selection_to_playlists()
         finally:
             self._syncing = False
 
