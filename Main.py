@@ -648,10 +648,27 @@ class EngineCleanerApp:
         """Wird aufgerufen, wenn eine Playlist Checkbox geändert wird."""
         checkbox = self.playlist_checkboxes.get(playlist_id)
         if checkbox:
+            # Restore original playlist name
+            playlist_name = None
+            for playlist in self.playlists:
+                if playlist["id"] == playlist_id:
+                    playlist_name = playlist["name"]
+                    break
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+
             if checkbox.get():
                 self.selected_playlists.add(playlist_id)
+                # If treeview is open, select all tracks
+                treeview = self.playlist_treeviews.get(playlist_id)
+                if treeview and treeview.winfo_ismapped():
+                    treeview.selection_set(treeview.get_children())
             else:
                 self.selected_playlists.discard(playlist_id)
+                # If treeview is open, deselect all tracks
+                treeview = self.playlist_treeviews.get(playlist_id)
+                if treeview and treeview.winfo_ismapped():
+                    treeview.selection_remove(treeview.get_children())
 
     def show_playlist_tracks_tree(self, playlist_id):
         """Zeigt die Tracks einer Playlist direkt unter der Playlist an (aufklappbar)."""
@@ -716,6 +733,12 @@ class EngineCleanerApp:
             track_artist = track["artist"] or ""
             treeview.insert("", tk.END, values=(track_id_str, track_artist, track_title))
 
+        # Sync selection with checkbox state
+        checkbox = self.playlist_checkboxes.get(playlist_id)
+        if checkbox and checkbox.get():
+            # If checkbox is checked, select all tracks
+            treeview.selection_set(treeview.get_children())
+
         # Bind selection
         treeview.bind("<<TreeviewSelect>>", lambda e, pid=playlist_id: self.on_playlist_tree_select(e, pid))
 
@@ -732,12 +755,8 @@ class EngineCleanerApp:
 
     def on_playlist_tree_select(self, event, playlist_id):
         """Wird aufgerufen, wenn die Auswahl in einer Playlist-Treeview geändert wird."""
-        # Store selected track IDs for this playlist
-        treeview = self.playlist_treeviews.get(playlist_id)
-        if treeview:
-            selected = treeview.selection()
-            track_ids = [treeview.item(item, "values")[0] for item in selected]
-            # You could store this if needed for persistence
+        # Update playlist checkbox state based on track selection
+        self._update_playlist_checkbox_state(playlist_id)
 
     def on_treeview_click(self, event, playlist_id):
         """Wird aufgerufen, wenn auf die Treeview geklickt wird."""
@@ -753,6 +772,46 @@ class EngineCleanerApp:
                 arrow_btn = self.playlist_arrow_buttons.get(pid)
                 if arrow_btn:
                     arrow_btn.configure(text="▼")
+
+    def _update_playlist_checkbox_state(self, playlist_id):
+        """Aktualisiert den Status der Playlist-Checkbox basierend auf der Track-Auswahl."""
+        treeview = self.playlist_treeviews.get(playlist_id)
+        checkbox = self.playlist_checkboxes.get(playlist_id)
+        if not treeview or not checkbox:
+            return
+
+        # Get all items and selected items
+        all_items = treeview.get_children()
+        selected_items = treeview.selection()
+
+        total_count = len(all_items)
+        selected_count = len(selected_items)
+
+        # Get original playlist name
+        playlist_name = None
+        for playlist in self.playlists:
+            if playlist["id"] == playlist_id:
+                playlist_name = playlist["name"]
+                break
+
+        if selected_count == 0:
+            # Nothing selected - deselect
+            checkbox.deselect()
+            self.selected_playlists.discard(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+        elif selected_count == total_count:
+            # All selected - select
+            checkbox.select()
+            self.selected_playlists.add(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+        else:
+            # Partial selection - deselect and show indicator
+            checkbox.deselect()
+            self.selected_playlists.discard(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=f"- {playlist_name}")
 
     def load_selected_playlist_tracks(self):
         """Lädt die ausgewählten Tracks aus allen aufklappbaren Playlists in die Haupttabelle."""
