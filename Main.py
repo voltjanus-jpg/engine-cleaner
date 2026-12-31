@@ -293,6 +293,7 @@ class EngineCleanerApp:
         self.playlist_treeviews = {}  # Maps playlist ID to treeview widget
         self.playlist_expanded = {}  # Maps playlist ID to expanded state
         self.total_tracks_count = 0
+        self._syncing = False  # Flag to prevent recursive sync loops
 
         self._configure_treeview_style()
         self._build_ui()
@@ -648,10 +649,39 @@ class EngineCleanerApp:
         """Wird aufgerufen, wenn eine Playlist Checkbox geändert wird."""
         checkbox = self.playlist_checkboxes.get(playlist_id)
         if checkbox:
+            # Restore original playlist name
+            playlist_name = None
+            for playlist in self.playlists:
+                if playlist["id"] == playlist_id:
+                    playlist_name = playlist["name"]
+                    break
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+
             if checkbox.get():
                 self.selected_playlists.add(playlist_id)
+                # If treeview is open, select all tracks
+                treeview = self.playlist_treeviews.get(playlist_id)
+                if treeview and treeview.winfo_ismapped():
+                    self._syncing = True
+                    try:
+                        treeview.selection_set(treeview.get_children())
+                        self._update_selection_count_from_playlists()
+                        self._sync_playlist_selection_to_main_tree()
+                    finally:
+                        self._syncing = False
             else:
                 self.selected_playlists.discard(playlist_id)
+                # If treeview is open, deselect all tracks
+                treeview = self.playlist_treeviews.get(playlist_id)
+                if treeview and treeview.winfo_ismapped():
+                    self._syncing = True
+                    try:
+                        treeview.selection_remove(treeview.get_children())
+                        self._update_selection_count_from_playlists()
+                        self._sync_playlist_selection_to_main_tree()
+                    finally:
+                        self._syncing = False
 
     def show_playlist_tracks_tree(self, playlist_id):
         """Zeigt die Tracks einer Playlist direkt unter der Playlist an (aufklappbar)."""
@@ -716,8 +746,24 @@ class EngineCleanerApp:
             track_artist = track["artist"] or ""
             treeview.insert("", tk.END, values=(track_id_str, track_artist, track_title))
 
+        # Sync selection with checkbox state
+        checkbox = self.playlist_checkboxes.get(playlist_id)
+        if checkbox and checkbox.get():
+            # If checkbox is checked, select all tracks
+            treeview.selection_set(treeview.get_children())
+        else:
+            # Sync with main tree selection (without triggering recursion)
+            self._syncing = True
+            try:
+                self._sync_main_tree_selection_to_playlists()
+            finally:
+                self._syncing = False
+
         # Bind selection
         treeview.bind("<<TreeviewSelect>>", lambda e, pid=playlist_id: self.on_playlist_tree_select(e, pid))
+
+        # Update selection counter after binding
+        self._update_selection_count_from_playlists()
 
         # Bind click outside to close treeview
         treeview.bind("<Button-1>", lambda e, pid=playlist_id: self.on_treeview_click(e, pid))
@@ -732,12 +778,22 @@ class EngineCleanerApp:
 
     def on_playlist_tree_select(self, event, playlist_id):
         """Wird aufgerufen, wenn die Auswahl in einer Playlist-Treeview geändert wird."""
-        # Store selected track IDs for this playlist
-        treeview = self.playlist_treeviews.get(playlist_id)
-        if treeview:
-            selected = treeview.selection()
-            track_ids = [treeview.item(item, "values")[0] for item in selected]
-            # You could store this if needed for persistence
+        # Prevent recursive sync
+        if self._syncing:
+            return
+
+        self._syncing = True
+        try:
+            # Update playlist checkbox state based on track selection
+            self._update_playlist_checkbox_state(playlist_id)
+
+            # Sync selection with main tree
+            self._sync_playlist_selection_to_main_tree()
+
+            # Update selected tracks counter from all playlist treeviews
+            self._update_selection_count_from_playlists()
+        finally:
+            self._syncing = False
 
     def on_treeview_click(self, event, playlist_id):
         """Wird aufgerufen, wenn auf die Treeview geklickt wird."""
@@ -753,6 +809,117 @@ class EngineCleanerApp:
                 arrow_btn = self.playlist_arrow_buttons.get(pid)
                 if arrow_btn:
                     arrow_btn.configure(text="▼")
+        # Reset selection counter when all are closed
+        self.selected_count_label.configure(text="0")
+
+    def _update_playlist_checkbox_state(self, playlist_id):
+        """Aktualisiert den Status der Playlist-Checkbox basierend auf der Track-Auswahl."""
+        treeview = self.playlist_treeviews.get(playlist_id)
+        checkbox = self.playlist_checkboxes.get(playlist_id)
+        if not treeview or not checkbox:
+            return
+
+        # Get all items and selected items
+        all_items = treeview.get_children()
+        selected_items = treeview.selection()
+
+        total_count = len(all_items)
+        selected_count = len(selected_items)
+
+        # Get original playlist name
+        playlist_name = None
+        for playlist in self.playlists:
+            if playlist["id"] == playlist_id:
+                playlist_name = playlist["name"]
+                break
+
+        if selected_count == 0:
+            # Nothing selected - deselect
+            checkbox.deselect()
+            self.selected_playlists.discard(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+        elif selected_count == total_count:
+            # All selected - select
+            checkbox.select()
+            self.selected_playlists.add(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=playlist_name)
+        else:
+            # Partial selection - deselect and show indicator
+            checkbox.deselect()
+            self.selected_playlists.discard(playlist_id)
+            if playlist_name:
+                checkbox.configure(text=f"- {playlist_name}")
+
+    def _update_selection_count_from_playlists(self):
+        """Zählt alle ausgewählten Tracks aus allen Playlist-Treeviews und aktualisiert den Zähler."""
+        total_selected = 0
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                selected = treeview.selection()
+                total_selected += len(selected)
+
+        self.selected_count_label.configure(text=str(total_selected))
+
+    def _sync_playlist_selection_to_main_tree(self):
+        """Synchronisiert die Auswahl aus Playlist-Treeviews zur Haupttabelle."""
+        # Get all selected track IDs from all playlist treeviews
+        selected_track_ids = set()
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                selected = treeview.selection()
+                for item in selected:
+                    values = treeview.item(item, "values")
+                    if values[0]:
+                        selected_track_ids.add(values[0])
+
+        # Update main tree selection
+        # First, deselect all in main tree
+        self.tree.selection_remove(self.tree.selection())
+
+        # Then, select matching tracks
+        for track_id in selected_track_ids:
+            if track_id in self.tracks_by_id:
+                self.tree.selection_add(track_id)
+
+        # Update persistent selection set
+        self.selected_track_ids = set(self.tree.selection())
+
+        # Update main tree selection count
+        self.selected_count_label.configure(text=str(len(self.tree.selection())))
+
+    def _sync_main_tree_selection_to_playlists(self):
+        """Synchronisiert die Auswahl aus der Haupttabelle zu Playlist-Treeviews."""
+        # Prevent recursive sync
+        if self._syncing:
+            return
+
+        self._syncing = True
+        try:
+            # Get selected track IDs from main tree
+            selected_track_ids = set(self.tree.selection())
+
+            # Update each playlist treeview
+            for pid, treeview in self.playlist_treeviews.items():
+                if treeview.winfo_ismapped():
+                    # Deselect all first
+                    treeview.selection_remove(treeview.get_children())
+
+                    # Select matching tracks
+                    all_items = treeview.get_children()
+                    for item in all_items:
+                        values = treeview.item(item, "values")
+                        if values and len(values) > 0 and values[0] in selected_track_ids:
+                            treeview.selection_add(item)
+
+                    # Update checkbox state
+                    self._update_playlist_checkbox_state(pid)
+
+            # Update selection counter from playlists
+            self._update_selection_count_from_playlists()
+        finally:
+            self._syncing = False
 
     def load_selected_playlist_tracks(self):
         """Lädt die ausgewählten Tracks aus allen aufklappbaren Playlists in die Haupttabelle."""
@@ -1034,24 +1201,48 @@ class EngineCleanerApp:
         self._update_selection_count()
 
     def _update_selection_count(self, event=None):
-        selected = self.tree.selection()
-        # Update persistent selection set
-        self.selected_track_ids = set(selected)
-        self.selected_count_label.configure(text=str(len(selected)))
-        total = len(self.dead_tracks)
-        if total == 0:
-            self.status_var.set("Keine toten Tracks gefunden.")
-        else:
-            self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
+        # Prevent recursive sync
+        if self._syncing:
+            return
+
+        self._syncing = True
+        try:
+            selected = self.tree.selection()
+            # Update persistent selection set
+            self.selected_track_ids = set(selected)
+            self.selected_count_label.configure(text=str(len(selected)))
+            total = len(self.dead_tracks)
+            if total == 0:
+                self.status_var.set("Keine toten Tracks gefunden.")
+            else:
+                self.status_var.set(f"{len(selected)} von {total} toten Tracks ausgewählt.")
+
+            # Sync selection to playlist treeviews (only if playlists are loaded)
+            if self.playlist_treeviews:
+                self._sync_main_tree_selection_to_playlists()
+        finally:
+            self._syncing = False
 
     def select_all(self):
-        items = self.tree.get_children()
-        self.tree.selection_set(items)  # Bulk selection
-        self._update_selection_count()
+        self._syncing = True
+        try:
+            items = self.tree.get_children()
+            self.tree.selection_set(items)  # Bulk selection
+            self._update_selection_count()
+            # Sync to playlist treeviews
+            self._sync_main_tree_selection_to_playlists()
+        finally:
+            self._syncing = False
 
     def select_none(self):
-        self.tree.selection_remove(self.tree.selection())  # Bulk deselect
-        self._update_selection_count()
+        self._syncing = True
+        try:
+            self.tree.selection_remove(self.tree.selection())  # Bulk deselect
+            self._update_selection_count()
+            # Sync to playlist treeviews
+            self._sync_main_tree_selection_to_playlists()
+        finally:
+            self._syncing = False
 
     def delete_selected(self):
         selected_iids = self.tree.selection()
