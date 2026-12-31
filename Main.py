@@ -915,6 +915,9 @@ class EngineCleanerApp:
 
                     # Update checkbox state
                     self._update_playlist_checkbox_state(pid)
+
+            # Update selection counter from playlists
+            self._update_selection_count_from_playlists()
         finally:
             self._syncing = False
 
