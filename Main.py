@@ -675,7 +675,8 @@ class EngineCleanerApp:
                 self.playlist_expanded[playlist_id] = False
                 arrow_btn.configure(text="▼")
             else:
-                # Expand
+                # Expand - close all other treeviews first
+                self._close_all_playlist_treeviews()
                 treeview.pack(fill=tk.X, pady=(2, 5))
                 self.playlist_expanded[playlist_id] = True
                 arrow_btn.configure(text="▲")
@@ -692,7 +693,9 @@ class EngineCleanerApp:
             bg = "#ffffff"
             fg = "#000000"
 
-        treeview = ttk.Treeview(playlist_frame, columns=("id", "artist", "title"), show="headings", selectmode="extended", height=100)
+        # Limit height to reasonable number of rows (max 10)
+        tree_height = min(10, len(tracks))
+        treeview = ttk.Treeview(playlist_frame, columns=("id", "artist", "title"), show="headings", selectmode="extended", height=tree_height)
         treeview.heading("id", text="ID")
         treeview.heading("artist", text="Künstler")
         treeview.heading("title", text="Titel")
@@ -716,11 +719,14 @@ class EngineCleanerApp:
         # Bind selection
         treeview.bind("<<TreeviewSelect>>", lambda e, pid=playlist_id: self.on_playlist_tree_select(e, pid))
 
+        # Bind click outside to close treeview
+        treeview.bind("<Button-1>", lambda e, pid=playlist_id: self.on_treeview_click(e, pid))
+
         # Store and pack
         self.playlist_treeviews[playlist_id] = treeview
         self.playlist_expanded[playlist_id] = True
         treeview.pack(fill=tk.X, pady=(2, 5))
-        
+
         # Update arrow button
         arrow_btn.configure(text="▲")
 
@@ -732,6 +738,21 @@ class EngineCleanerApp:
             selected = treeview.selection()
             track_ids = [treeview.item(item, "values")[0] for item in selected]
             # You could store this if needed for persistence
+
+    def on_treeview_click(self, event, playlist_id):
+        """Wird aufgerufen, wenn auf die Treeview geklickt wird."""
+        # This method can be used to handle click events if needed
+        pass
+
+    def _close_all_playlist_treeviews(self):
+        """Schließt alle aufklappbaren Playlist-Treeviews."""
+        for pid, treeview in self.playlist_treeviews.items():
+            if treeview.winfo_ismapped():
+                treeview.pack_forget()
+                self.playlist_expanded[pid] = False
+                arrow_btn = self.playlist_arrow_buttons.get(pid)
+                if arrow_btn:
+                    arrow_btn.configure(text="▼")
 
     def load_selected_playlist_tracks(self):
         """Lädt die ausgewählten Tracks aus allen aufklappbaren Playlists in die Haupttabelle."""
